@@ -509,17 +509,18 @@ app.patch("/api/:kind/:id", async (request, reply) => {
   if (!actor) return;
   const params = directoryParam.safeParse(request.params);
   if (!params.success) return reply.code(404).send({ error: "Запис не знайдено." });
-  const expectedVehicle = z.object({ name: z.string(), registration: z.string(), active: z.boolean() }).strict();
-  const data = (params.data.kind === "vehicles" ? vehicleInput.partial().extend({ expected: expectedVehicle.optional() }) : z.object({ active: z.boolean(), expectedActive: z.boolean().optional() }).strict()).safeParse(request.body);
+  const expectedDirectory = z.object({ name: z.string(), active: z.boolean() }).strict();
+  const expectedVehicle = expectedDirectory.extend({ registration: z.string() });
+  const data = (params.data.kind === "vehicles" ? vehicleInput.partial().extend({ expected: expectedVehicle.optional() }) : directoryName.partial().extend({ expected: expectedDirectory.optional() })).safeParse(request.body);
   if (!data.success) return reply.code(400).send({ error: "Некоректні дані." });
-  const { expected, expectedActive, ...changes } = data.data as { name?: string; registration?: string; active?: boolean; expected?: z.infer<typeof expectedVehicle>; expectedActive?: boolean };
+  const { expected, ...changes } = data.data as { name?: string; registration?: string; active?: boolean; expected?: z.infer<typeof expectedVehicle> | z.infer<typeof expectedDirectory> };
   if (!Object.keys(changes).length) return reply.code(400).send({ error: "Некоректні дані." });
   return db.transaction(async (tx) => {
     if (await sessionStillValid(tx, request.cookies[sessionCookie], actor) !== "ok") throw new SessionExpired();
     const table = params.data.kind === "vehicles" ? vehicles : workTypes;
     const [old] = await tx.select().from(table).where(eq(table.id, params.data.id)).for("update");
     if (!old) return reply.code(404).send({ error: "Запис не знайдено." });
-    if ((expected && (!("registration" in old) || old.name !== expected.name || old.registration !== expected.registration || old.active !== expected.active)) || (expectedActive !== undefined && old.active !== expectedActive)) return reply.code(409).send({ error: "Запис змінився. Оновіть дані перед збереженням." });
+    if (expected && (old.name !== expected.name || old.active !== expected.active || ("registration" in expected && (!("registration" in old) || old.registration !== expected.registration)))) return reply.code(409).send({ error: "Запис змінився. Оновіть дані перед збереженням." });
     const [updated] = await tx.update(table).set(changes).where(eq(table.id, old.id)).returning();
     for (const field of Object.keys(changes) as (keyof typeof changes)[]) {
       const before = (old as Record<string, unknown>)[field], after = (updated as Record<string, unknown>)[field];

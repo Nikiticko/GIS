@@ -110,9 +110,27 @@ export function ProductionDirectories({ workTypes, vehicles, refresh }: { workTy
   const [workType, setWorkType] = useState(""); const [name, setName] = useState(""); const [registration, setRegistration] = useState(""); const [error, setError] = useState(""); const [pending, setPending] = useState(false);
   async function act(work: () => Promise<unknown>) { setPending(true); setError(""); try { await work(); try { await refresh(); } catch { setError("Дію виконано, але дані на екрані не оновлено. Оновіть сторінку."); } } catch (reason) { setError(message(reason)); if (reason instanceof ApiError && reason.status === 409) { try { await refresh(); } catch { /* зберігаємо повідомлення про конфлікт */ } } } finally { setPending(false); } }
   return <section className="page-stack"><div className="page-heading"><div><p className="eyebrow">АДМІНІСТРУВАННЯ</p><h1>Довідники</h1></div></div>{error && <p className="form-error" role="alert">{error}</p>}
-    <div className="production-panel form-stack"><h2>Типи робіт</h2><form className="production-actions" onSubmit={(event) => { event.preventDefault(); void act(async () => { await api.createWorkType(workType); setWorkType(""); }); }}><Input aria-label="Назва типу робіт" value={workType} onChange={(event) => setWorkType(event.target.value)} required /><Button type="submit" disabled={pending}>Додати</Button></form>{workTypes.map((type) => <div className="production-row" key={type.id}><span>{type.name} · {type.active ? "Активний" : "Неактивний"}</span><Button variant="outline" disabled={pending} onClick={() => void act(() => api.updateWorkType(type.id, !type.active, type.active))}>{type.active ? "Деактивувати" : "Активувати"}</Button></div>)}</div>
+    <div className="production-panel form-stack"><h2>Типи робіт</h2><form className="production-actions" onSubmit={(event) => { event.preventDefault(); void act(async () => { await api.createWorkType(workType); setWorkType(""); }); }}><Input aria-label="Назва типу робіт" value={workType} onChange={(event) => setWorkType(event.target.value)} required /><Button type="submit" disabled={pending}>Додати</Button></form>{workTypes.map((type) => <WorkTypeCard key={type.id} workType={type} pending={pending} act={act} />)}</div>
     <div className="production-panel form-stack"><h2>Автомобілі</h2><form className="form-stack" onSubmit={(event) => { event.preventDefault(); void act(async () => { await api.createVehicle(name, registration); setName(""); setRegistration(""); }); }}><label>Назва<Input value={name} onChange={(event) => setName(event.target.value)} required /></label><label>Державний номер<Input value={registration} onChange={(event) => setRegistration(event.target.value)} required /></label><Button type="submit" disabled={pending}>Додати автомобіль</Button></form>{vehicles.map((vehicle) => <VehicleCard key={vehicle.id} vehicle={vehicle} pending={pending} act={act} />)}</div>
   </section>;
+}
+type WorkTypeDraft = { base: WorkType; name: string };
+function workTypeDraft(workType: WorkType): WorkTypeDraft { return { base: workType, name: workType.name }; }
+function workTypeExpected(workType: WorkType) { return { name: workType.name, active: workType.active }; }
+function WorkTypeCard({ workType, pending, act }: { workType: WorkType; pending: boolean; act: (work: () => Promise<unknown>) => Promise<void> }) {
+  const [draft, setDraft] = useState<WorkTypeDraft | null>(null);
+  const values = draft ?? workTypeDraft(workType);
+  const stale = Boolean(draft && (draft.base.name !== workType.name || draft.base.active !== workType.active));
+  function save() {
+    if (!draft) return;
+    const name = draft.name.trim();
+    if (name === draft.base.name) { setDraft(null); return; }
+    void act(async () => { await api.updateWorkType(workType.id, { name, expected: workTypeExpected(draft.base) }); setDraft(null); });
+  }
+  return <div className="form-stack">
+    {stale && <div role="alert"><p>Тип робіт змінився. Завантажте актуальні дані перед збереженням.</p><Button type="button" variant="outline" onClick={() => setDraft(null)}>Завантажити актуальні дані</Button></div>}
+    <div className="production-row"><Input aria-label="Назва типу робіт" value={values.name} onChange={(event) => setDraft((current) => ({ ...(current ?? workTypeDraft(workType)), name: event.target.value }))} /><span>{workType.active ? "Активний" : "Неактивний"}</span><Button type="button" variant="outline" disabled={pending || !values.name.trim() || stale} onClick={save}>Зберегти</Button><Button type="button" variant="outline" disabled={pending} onClick={() => void act(() => api.updateWorkType(workType.id, { active: !workType.active, expected: workTypeExpected(workType) }))}>{workType.active ? "Деактивувати" : "Активувати"}</Button></div>
+  </div>;
 }
 type VehicleDraft = { base: Vehicle; name: string; registration: string };
 function vehicleDraft(vehicle: Vehicle): VehicleDraft { return { base: vehicle, name: vehicle.name, registration: vehicle.registration }; }
