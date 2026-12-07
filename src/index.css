@@ -967,13 +967,14 @@ body {
 .login-card .brand-lockup span { color: #7290aa; }
 
 [data-slot="input"]:not([type="file"]),
-[data-slot="textarea"] {
-  caret-color: var(--foreground);
+textarea[data-slot="textarea"] {
+  caret-color: #ff7a00;
 }
 
 @media (max-width: 760px) {
   [data-slot="input"]:not([type="file"]),
-  [data-slot="textarea"] {
+  textarea[data-slot="textarea"],
+  select:not([multiple]) {
     font-size: 16px;
   }
   .topbar { height: 62px; padding: 0 12px; background: #062f57; }
