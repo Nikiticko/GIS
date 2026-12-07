@@ -966,7 +966,16 @@ body {
 .login-card .brand-lockup strong { color: #082f57; }
 .login-card .brand-lockup span { color: #7290aa; }
 
+[data-slot="input"]:not([type="file"]),
+[data-slot="textarea"] {
+  caret-color: var(--foreground);
+}
+
 @media (max-width: 760px) {
+  [data-slot="input"]:not([type="file"]),
+  [data-slot="textarea"] {
+    font-size: 16px;
+  }
   .topbar { height: 62px; padding: 0 12px; background: #062f57; }
   .brand-lockup { width: auto; flex: 1 1 auto; }
   .production-account { margin-left: 0; }
