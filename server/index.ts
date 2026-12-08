@@ -27,6 +27,19 @@ const configuredPublicOrigin = (() => {
   try { return process.env.TELEGRAM_WEBHOOK_URL ? new URL(process.env.TELEGRAM_WEBHOOK_URL).origin : undefined; }
   catch { return undefined; }
 })();
+function isDevelopmentLanOrigin(origin: string | undefined) {
+  if (process.env.NODE_ENV === "production" || !origin) return false;
+  try {
+    const url = new URL(origin);
+    if (!["http:", "https:"].includes(url.protocol)) return false;
+    if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return true;
+    const octets = url.hostname.split(".").map(Number);
+    if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) return false;
+    return octets[0] === 10 || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) || (octets[0] === 192 && octets[1] === 168);
+  } catch {
+    return false;
+  }
+}
 if (!connectionString) {
   app.log.fatal("Не задано DATABASE_URL");
   process.stderr.write("Не задано DATABASE_URL. Налаштуйте підключення до PostgreSQL.\n");
@@ -40,8 +53,9 @@ app.addHook("onRequest", async (request, reply) => {
   const fetchSite = request.headers["sec-fetch-site"];
   const requestOrigin = `${request.protocol}://${request.headers.host}`;
   const trustedTelegramOrigin = Boolean(origin && origin === configuredPublicOrigin);
+  const trustedDevelopmentOrigin = isDevelopmentLanOrigin(origin);
   const sameOriginBrowserRequest = fetchSite === "same-origin";
-  if ((fetchSite === "cross-site" && !trustedTelegramOrigin) || (!sameOriginBrowserRequest && origin && origin !== requestOrigin && !trustedTelegramOrigin)) {
+  if ((fetchSite === "cross-site" && !trustedTelegramOrigin && !trustedDevelopmentOrigin) || (!sameOriginBrowserRequest && origin && origin !== requestOrigin && !trustedTelegramOrigin && !trustedDevelopmentOrigin)) {
     return reply.code(403).send({ error: "Запит з іншого сайту заборонено." });
   }
 });
