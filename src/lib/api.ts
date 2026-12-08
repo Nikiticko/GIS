@@ -82,6 +82,7 @@ export const api = {
   attachments: (id: string) => request<Attachment[]>(`/projects/${id}/attachments`),
   upload: (id: string, file: File) => { const form = new FormData(); form.append("file", file); return request<Attachment>(`/projects/${id}/attachments`, { method: "POST", body: form }); },
   attachmentUrl: (id: string, fileId: string) => `/api/projects/${id}/attachments/${fileId}`,
+  updateAttachment: (id: string, fileId: string, name: string, expectedName: string) => request<Attachment>(`/projects/${id}/attachments/${fileId}`, json("PATCH", { name, expectedName })),
   deleteAttachment: (id: string, fileId: string) => request<{ ok: boolean }>(`/projects/${id}/attachments/${fileId}`, { method: "DELETE" }),
   audit: () => request<AuditEntry[]>("/audit"),
   notifications: () => request<Notification[]>("/notifications"),

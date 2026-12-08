@@ -1015,6 +1015,28 @@ app.get("/api/projects/:id/attachments/:attachmentId", async (request, reply) =>
   const object = await storage.send(new GetObjectCommand({ Bucket: bucket, Key: item.storageKey }));
   return reply.send(object.Body);
 });
+app.patch("/api/projects/:id/attachments/:attachmentId", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const params = attachmentParams.safeParse(request.params);
+  const input = z.object({ name: z.string().trim().min(1).max(255), expectedName: z.string().max(255) }).strict().safeParse(request.body);
+  if (!params.success || !input.success) return reply.code(400).send({ error: "Некоректні дані." });
+  if (!await attachmentAccess(params.data.id, actor, true)) return reply.code(403).send({ error: "Недостатньо прав." });
+  return db.transaction(async (tx) => {
+    const sessionStatus = await sessionStillValid(tx, request.cookies[sessionCookie], actor);
+    if (sessionStatus !== "ok") return reply.code(sessionStatus === "changed" ? 409 : 401).send({ error: sessionStatus === "changed" ? "Права змінилися. Оновіть дані та повторіть дію." : "Сесію завершено." });
+    const [project] = await tx.select().from(projects).where(eq(projects.id, params.data.id)).for("update");
+    if (!project || project.archivedAt || !(actor.role === "ADMIN" || actor.role === "PRODUCTION_HEAD" || (actor.role === "MANAGER" && project.managerId === actor.id))) return reply.code(403).send({ error: "Недостатньо прав." });
+    const [found] = await tx.select().from(attachments).where(and(eq(attachments.id, params.data.attachmentId), eq(attachments.projectId, params.data.id), isNull(attachments.deletedAt))).for("update");
+    if (!found) return reply.code(404).send({ error: "Файл не знайдено." });
+    if (actor.role !== "ADMIN" && found.uploaderId !== actor.id) return reply.code(403).send({ error: "Можна перейменувати лише власний файл." });
+    if (found.name !== input.data.expectedName) return reply.code(409).send({ error: "Назва файлу змінилася. Оновіть дані та повторіть дію." });
+    if (found.name === input.data.name) return found;
+    const [updated] = await tx.update(attachments).set({ name: input.data.name }).where(eq(attachments.id, found.id)).returning();
+    await tx.insert(audit).values({ actorId: actor.id, entityType: "attachment", entityId: found.id, action: "UPDATE", field: "name", oldValue: found.name, newValue: updated.name });
+    return updated;
+  });
+});
 app.delete("/api/projects/:id/attachments/:attachmentId", async (request, reply) => {
   const actor = await currentUser(request.cookies[sessionCookie]);
   if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
