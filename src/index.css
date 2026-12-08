@@ -345,7 +345,10 @@ button:disabled { cursor: not-allowed; }
 .attachment-media { display: grid; width: 100%; aspect-ratio: 4 / 3; place-items: center; overflow: hidden; color: #60798f; background: #edf3f7; border-bottom: 1px solid #e5ebf0; }
 .attachment-media img, .attachment-media iframe { width: 100%; height: 100%; display: block; border: 0; object-fit: cover; pointer-events: none; }
 .attachment-media svg { width: 34px; height: 34px; }
-.attachment-name { overflow: hidden; padding: 9px 10px; color: #344d63; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-name { display: block; width: 100%; overflow: hidden; padding: 9px 10px; border: 0; color: #344d63; background: transparent; font-size: 11px; font-weight: 600; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+button.attachment-name { cursor: text; }
+button.attachment-name:hover { color: #0b2c4d; background: #f7fbff; }
+button.attachment-name:focus-visible { outline: 2px solid #ff7a00; outline-offset: -2px; }
 .attachment-actions { position: absolute; top: 6px; right: 6px; z-index: 1; display: flex; gap: 5px; }
 .attachment-actions button { box-shadow: 0 2px 7px rgb(11 44 77 / 18%); }
 .attachment-rename { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px; padding: 7px; }

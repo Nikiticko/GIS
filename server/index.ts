@@ -79,7 +79,7 @@ app.addHook("onResponse", async (request, reply) => {
   void deliverTelegramNotifications();
 });
 await app.register(cookie);
-const attachmentLimit = 500 * 1024 * 1024;
+const attachmentLimit = 5 * 1024 * 1024 * 1024;
 await app.register(multipart, { limits: { files: 1, fileSize: attachmentLimit } });
 const bucket = process.env.S3_BUCKET;
 const storage = bucket ? new S3Client({ region: process.env.AWS_REGION || "us-east-1", endpoint: process.env.S3_ENDPOINT || undefined, forcePathStyle: true }) : null;
@@ -953,7 +953,7 @@ app.post("/api/projects/:id/attachments", async (request, reply) => {
       size += chunk.length;
       callback(size > remaining ? new AttachmentLimitExceeded() : null, chunk);
     } });
-    await pipeline(file.file, counter, createWriteStream(pendingPath, { flags: "wx", mode: 0o600 }), { signal: AbortSignal.timeout(15 * 60_000) });
+    await pipeline(file.file, counter, createWriteStream(pendingPath, { flags: "wx", mode: 0o600 }));
     if (file.file.truncated) throw new AttachmentLimitExceeded();
     const refreshedActor = await currentUser(request.cookies[sessionCookie]);
     if (!refreshedActor || refreshedActor.id !== actor.id || !await attachmentAccess(params.data.id, refreshedActor, true)) throw new AttachmentAccessChanged();
@@ -989,8 +989,7 @@ app.post("/api/projects/:id/attachments", async (request, reply) => {
       }
     }
     if (error instanceof AttachmentAccessChanged) return reply.code(403).send({ error: "Доступ до об’єкта змінився під час завантаження." });
-    if (error instanceof AttachmentLimitExceeded) return reply.code(413).send({ error: "Загальний розмір вкладень об’єкта не може перевищувати 500 МБ." });
-    if (error instanceof Error && error.name === "AbortError") return reply.code(408).send({ error: "Час завантаження вичерпано. Спробуйте ще раз." });
+    if (error instanceof AttachmentLimitExceeded) return reply.code(413).send({ error: "Загальний розмір вкладень об’єкта не може перевищувати 5 ГБ." });
     throw error;
   } finally {
     await rm(pendingPath, { force: true }).catch(() => request.log.error("Не вдалося очистити тимчасове вкладення"));
