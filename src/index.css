@@ -977,6 +977,19 @@ textarea[data-slot="textarea"] {
   select:not([multiple]) {
     font-size: 16px;
   }
+  .modal-content {
+    top: max(8px, env(safe-area-inset-top));
+    bottom: auto;
+    max-height: calc(100dvh - max(16px, env(safe-area-inset-top) + env(safe-area-inset-bottom)));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: 16px max(28dvh, 160px);
+    translate: -50% 0;
+    -webkit-overflow-scrolling: touch;
+  }
+  .modal-content :is(input, textarea, select) {
+    scroll-margin-block: 16px max(28dvh, 160px);
+  }
   .topbar { height: 62px; padding: 0 12px; background: #062f57; }
   .brand-lockup { width: auto; flex: 1 1 auto; }
   .production-account { margin-left: 0; }
