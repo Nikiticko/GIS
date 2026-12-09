@@ -41,7 +41,7 @@ export const projectVehicles = pgTable("production_project_vehicles", {
 export const attachments = pgTable("attachments", {
   id: id(), projectId: uuid("project_id").notNull().references(() => projects.id), uploaderId: uuid("uploader_id").notNull().references(() => users.id),
   name: text("name").notNull(), storageKey: text("storage_key").notNull().unique(), contentType: text("content_type").notNull(), size: bigint("size", { mode: "number" }).notNull(), createdAt: createdAt(), deletedAt: timestamp("deleted_at", { withTimezone: true }), storageDeletedAt: timestamp("storage_deleted_at", { withTimezone: true }),
-}, (t) => [index("attachments_project_idx").on(t.projectId), index("attachments_cleanup_idx").on(t.id).where(sql`${t.deletedAt} is not null and ${t.storageDeletedAt} is null`)]);
+}, (t) => [index("attachments_project_idx").on(t.projectId), index("attachments_active_project_created_idx").on(t.projectId, t.createdAt).where(sql`${t.deletedAt} is null`), index("attachments_cleanup_idx").on(t.id).where(sql`${t.deletedAt} is not null and ${t.storageDeletedAt} is null`)]);
 export const storageDeletionJobs = pgTable("storage_deletion_jobs", {
   storageKey: text("storage_key").primaryKey(), attempts: integer("attempts").notNull().default(0),
   nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(), lastError: text("last_error"), createdAt: createdAt(),

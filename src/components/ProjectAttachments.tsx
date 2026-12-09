@@ -53,7 +53,7 @@ function AttachmentTile({ attachment, url, editable, busy, onRename, onDelete }:
   };
   return <article className="attachment-item">
     <a className="attachment-preview" href={url} aria-label={`Відкрити ${attachment.name}`} title="Відкрити у цій вкладці">
-      <div className="attachment-media">{attachment.contentType.startsWith("image/") ? <img src={url} alt="" loading="lazy" /> : attachment.contentType === "application/pdf" ? <iframe src={`${url}#toolbar=0&navpanes=0`} title={`Попередній перегляд ${attachment.name}`} tabIndex={-1} /> : <Icon />}</div>
+      <div className="attachment-media">{attachment.contentType.startsWith("image/") ? <img src={`${url}/thumbnail`} alt="" loading="lazy" /> : <Icon />}</div>
     </a>
     {!editing && (editable ? <button className="attachment-name" type="button" disabled={busy} title="Перейменувати" onClick={() => setEditing(true)}>{attachment.name}</button> : <strong className="attachment-name" title={attachment.name}>{attachment.name}</strong>)}
     {editable && !editing && <div className="attachment-actions"><Button type="button" variant="secondary" size="icon-xs" disabled={busy} aria-label={`Перейменувати ${attachment.name}`} title="Перейменувати" onClick={() => setEditing(true)}><Pencil /></Button><Button type="button" variant="destructive" size="icon-xs" disabled={busy} aria-label={`Видалити ${attachment.name}`} title="Видалити" onClick={() => { if (window.confirm(`Видалити файл «${attachment.name}»?`)) void onDelete(attachment); }}><Trash2 /></Button></div>}

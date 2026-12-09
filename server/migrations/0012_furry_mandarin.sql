@@ -1,0 +1,1 @@
+CREATE INDEX "attachments_active_project_created_idx" ON "attachments" USING btree ("project_id","created_at") WHERE "attachments"."deleted_at" is null;

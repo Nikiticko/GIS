@@ -2,7 +2,7 @@ import Fastify from "fastify";
 import cookie from "@fastify/cookie";
 import multipart from "@fastify/multipart";
 import { DeleteObjectCommand, GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { Transform } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { closeSync, createReadStream, createWriteStream, mkdirSync, openSync } from "node:fs";
 import { mkdir, readFile, rm, statfs, rename, readdir, stat } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
@@ -12,6 +12,7 @@ import { and, eq, gt, inArray, isNull, isNotNull, lte, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { z } from "zod";
+import sharp from "sharp";
 import { assignments, attachments, audit, notificationBatches, notifications, projects, projectVehicles, sessions, storageDeletionJobs, telegramAttachmentDeliveries, telegramDeliveries, telegramLinks, telegramLinkTokens, users, vehicles, workTypes, type NotificationPayload } from "./schema.js";
 import { telegramDeliveryIsTerminal, telegramMessage } from "./telegram.js";
 
@@ -68,7 +69,7 @@ app.setErrorHandler((error, request, reply) => {
   return reply.code(code).send({ error: error instanceof SessionExpired ? "Сесію завершено." : code === 413 ? "Файл перевищує допустимий розмір." : code < 500 ? "Некоректний запит." : "Не вдалося виконати запит." });
 });
 app.addHook("onSend", async (_request, reply, payload) => {
-  reply.header("Cache-Control", "no-store");
+  if (!reply.hasHeader("Cache-Control")) reply.header("Cache-Control", "no-store");
   return payload;
 });
 app.addHook("onResponse", async (request, reply) => {
@@ -76,7 +77,6 @@ app.addHook("onResponse", async (request, reply) => {
   if (reply.statusCode >= 500) request.log.error(details, "Запит завершено з помилкою сервера");
   else if (reply.statusCode >= 400) request.log.warn(details, "Запит відхилено");
   else request.log.info(details, "Запит виконано");
-  void deliverTelegramNotifications();
 });
 await app.register(cookie);
 const attachmentLimit = 5 * 1024 * 1024 * 1024;
@@ -85,10 +85,33 @@ const bucket = process.env.S3_BUCKET;
 const storage = bucket ? new S3Client({ region: process.env.AWS_REGION || "us-east-1", endpoint: process.env.S3_ENDPOINT || undefined, forcePathStyle: true }) : null;
 const attachmentDir = resolve(process.env.ATTACHMENTS_DIR || ".local/attachments");
 const pendingDir = resolve(attachmentDir, ".pending");
+const thumbnailDir = resolve(attachmentDir, ".thumbnails");
 function localAttachmentPath(key: string) {
   const match = /^local\/([0-9a-f-]{36})\/([0-9a-f-]{36})$/i.exec(key);
   if (!match) throw new Error("Некоректний ключ вкладення");
   return resolve(attachmentDir, match[1], match[2]);
+}
+const attachmentThumbnailPath = (id: string) => resolve(thumbnailDir, `${id}.webp`);
+async function storedAttachmentStream(key: string) {
+  if (key.startsWith("local/")) return createReadStream(localAttachmentPath(key));
+  if (!storage || !bucket) throw new Error("Сховище вкладень недоступне");
+  const object = await storage.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+  if (object.Body instanceof Readable) return object.Body;
+  if (!object.Body) throw new Error("Файл вкладення не знайдено");
+  return Readable.from(await object.Body.transformToByteArray());
+}
+async function ensureAttachmentThumbnail(item: typeof attachments.$inferSelect) {
+  const path = attachmentThumbnailPath(item.id);
+  try { await stat(path); return path; } catch { /* generate below */ }
+  await mkdir(thumbnailDir, { recursive: true, mode: 0o700 });
+  const pending = `${path}.${randomUUID()}.part`;
+  try {
+    await pipeline(await storedAttachmentStream(item.storageKey), sharp().rotate().resize({ width: 480, height: 360, fit: "inside", withoutEnlargement: true }).webp({ quality: 72 }), createWriteStream(pending, { flags: "wx", mode: 0o600 }));
+    await rename(pending, path);
+    return path;
+  } finally {
+    await rm(pending, { force: true });
+  }
 }
 async function deleteStoredAttachment(key: string) {
   if (key.startsWith("local/")) await rm(localAttachmentPath(key), { force: true });
@@ -105,7 +128,8 @@ const telegramToken = process.env.TELEGRAM_BOT_TOKEN;
 const telegramUsername = process.env.TELEGRAM_BOT_USERNAME?.replace(/^@/, "");
 const telegramWebhookUrl = process.env.TELEGRAM_WEBHOOK_URL;
 const telegramWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
-const uploadingProjects = new Set<string>();
+const uploadingProjects = new Map<string, number>();
+let activeUploads = 0;
 let reservedUploadBytes = 0;
 
 app.get("/api/health", async (_request, reply) => {
@@ -625,7 +649,7 @@ async function purgeArchivedProjects(tx: Transaction, projectIds?: string[]) {
   const archived = await tx.select({ id: projects.id }).from(projects)
     .where(and(isNotNull(projects.archivedAt), projectIds ? inArray(projects.id, projectIds) : undefined)).for("update");
   const ids = archived.map((project) => project.id);
-  if (!ids.length) return [];
+  if (!ids.length) return { projectIds: [], attachmentIds: [] };
   const files = await tx.select({ id: attachments.id, storageKey: attachments.storageKey }).from(attachments).where(inArray(attachments.projectId, ids));
   if (files.length) await tx.insert(storageDeletionJobs).values(files.map((file) => ({ storageKey: file.storageKey }))).onConflictDoNothing();
   await tx.delete(notifications).where(inArray(notifications.projectId, ids));
@@ -636,7 +660,7 @@ async function purgeArchivedProjects(tx: Transaction, projectIds?: string[]) {
   await tx.delete(audit).where(and(eq(audit.entityType, "project"), inArray(audit.entityId, ids)));
   await tx.delete(attachments).where(inArray(attachments.projectId, ids));
   await tx.delete(projects).where(inArray(projects.id, ids));
-  return ids;
+  return { projectIds: ids, attachmentIds: files.map((file) => file.id) };
 }
 
 app.delete("/api/archive/:id", async (request, reply) => {
@@ -648,7 +672,8 @@ app.delete("/api/archive/:id", async (request, reply) => {
     if (await sessionStillValid(tx, request.cookies[sessionCookie], actor) !== "ok") throw new SessionExpired();
     return purgeArchivedProjects(tx, [params.data.id]);
   });
-  if (!removed.length) return reply.code(404).send({ error: "Архівний об’єкт не знайдено." });
+  if (!removed.projectIds.length) return reply.code(404).send({ error: "Архівний об’єкт не знайдено." });
+  for (const id of removed.attachmentIds) void rm(attachmentThumbnailPath(id), { force: true });
   void scheduleCleanup();
   return { removed: 1 };
 });
@@ -660,8 +685,9 @@ app.delete("/api/archive", async (request, reply) => {
     if (await sessionStillValid(tx, request.cookies[sessionCookie], actor) !== "ok") throw new SessionExpired();
     return purgeArchivedProjects(tx);
   });
-  if (removed.length) void scheduleCleanup();
-  return { removed: removed.length };
+  for (const id of removed.attachmentIds) void rm(attachmentThumbnailPath(id), { force: true });
+  if (removed.projectIds.length) void scheduleCleanup();
+  return { removed: removed.projectIds.length };
 });
 
 app.post("/api/projects/:id/confirm", async (request, reply) => {
@@ -929,8 +955,10 @@ app.post("/api/projects/:id/attachments", async (request, reply) => {
   const params = uuidParam.safeParse(request.params);
   if (!params.success) return reply.code(400).send({ error: "Некоректний ідентифікатор." });
   if (!await attachmentAccess(params.data.id, actor, true)) return reply.code(403).send({ error: "Недостатньо прав." });
-  if (uploadingProjects.has(params.data.id) || uploadingProjects.size >= 2) return reply.code(429).send({ error: "Завантаження вже триває. Спробуйте пізніше." });
-  uploadingProjects.add(params.data.id);
+  const projectUploads = uploadingProjects.get(params.data.id) ?? 0;
+  if (projectUploads >= 2 || activeUploads >= 4) return reply.code(429).send({ error: "Одночасно завантажується забагато файлів. Спробуйте пізніше." });
+  uploadingProjects.set(params.data.id, projectUploads + 1);
+  activeUploads += 1;
   const key = `local/${params.data.id}/${randomUUID()}`;
   const pendingPath = resolve(pendingDir, `${randomUUID()}.part`);
   let size = 0, reserved = 0;
@@ -941,9 +969,10 @@ app.post("/api/projects/:id/attachments", async (request, reply) => {
     if (remaining <= 0) throw new AttachmentLimitExceeded();
     const path = localAttachmentPath(key);
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    const contentLength = Number(request.headers["content-length"]);
+    reserved = Number.isFinite(contentLength) && contentLength > 0 ? Math.min(remaining, contentLength) : remaining;
     const disk = await statfs(attachmentDir);
-    if (disk.bavail * disk.bsize < remaining + reservedUploadBytes + 256 * 1024 * 1024) return reply.code(503).send({ error: "Недостатньо вільного місця для завантаження." });
-    reserved = remaining;
+    if (disk.bavail * disk.bsize < reserved + reservedUploadBytes + 256 * 1024 * 1024) return reply.code(503).send({ error: "Недостатньо вільного місця для завантаження." });
     reservedUploadBytes += reserved;
     file = await request.file();
     if (!file || !file.filename.trim() || file.filename.length > 255) return reply.code(400).send({ error: "Оберіть файл з назвою до 255 символів." });
@@ -993,9 +1022,44 @@ app.post("/api/projects/:id/attachments", async (request, reply) => {
     throw error;
   } finally {
     await rm(pendingPath, { force: true }).catch(() => request.log.error("Не вдалося очистити тимчасове вкладення"));
-    uploadingProjects.delete(params.data.id);
+    const remainingUploads = (uploadingProjects.get(params.data.id) ?? 1) - 1;
+    if (remainingUploads > 0) uploadingProjects.set(params.data.id, remainingUploads);
+    else uploadingProjects.delete(params.data.id);
+    activeUploads -= 1;
     reservedUploadBytes -= reserved;
   }
+});
+function byteRange(value: string | undefined, size: number) {
+  const match = value?.match(/^bytes=(\d*)-(\d*)$/);
+  if (!match) return value ? null : undefined;
+  let start = match[1] ? Number(match[1]) : NaN;
+  let end = match[2] ? Number(match[2]) : NaN;
+  if (Number.isNaN(start)) {
+    const suffix = end;
+    if (!Number.isInteger(suffix) || suffix <= 0) return null;
+    start = Math.max(0, size - suffix); end = size - 1;
+  } else {
+    if (!Number.isInteger(start) || start < 0 || start >= size) return null;
+    end = Number.isNaN(end) ? size - 1 : Math.min(end, size - 1);
+    if (!Number.isInteger(end) || end < start) return null;
+  }
+  return { start, end };
+}
+app.get("/api/projects/:id/attachments/:attachmentId/thumbnail", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const params = attachmentParams.safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ error: "Некоректний ідентифікатор." });
+  if (!await attachmentAccess(params.data.id, actor, false)) return reply.code(403).send({ error: "Недостатньо прав." });
+  const [item] = await db.select().from(attachments).where(and(eq(attachments.id, params.data.attachmentId), eq(attachments.projectId, params.data.id), isNull(attachments.deletedAt)));
+  if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
+  if (!item.contentType.startsWith("image/")) return reply.code(404).send({ error: "Попередній перегляд недоступний." });
+  const etag = `"thumbnail-${item.id}"`;
+  reply.header("Cache-Control", "private, max-age=300").header("ETag", etag);
+  if (request.headers["if-none-match"] === etag) return reply.code(304).send();
+  const path = await ensureAttachmentThumbnail(item);
+  const info = await stat(path);
+  return reply.header("Content-Type", "image/webp").header("Content-Length", info.size).send(createReadStream(path));
 });
 app.get("/api/projects/:id/attachments/:attachmentId", async (request, reply) => {
   const actor = await currentUser(request.cookies[sessionCookie]);
@@ -1008,10 +1072,16 @@ app.get("/api/projects/:id/attachments/:attachmentId", async (request, reply) =>
   const previewTypes = new Set(["application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "text/plain", "text/csv"]);
   const contentType = previewTypes.has(item.contentType.toLowerCase()) ? item.contentType.toLowerCase() : "application/octet-stream";
   const disposition = contentType === "application/octet-stream" ? "attachment" : "inline";
-  reply.header("Content-Type", contentType).header("X-Content-Type-Options", "nosniff").header("Content-Disposition", `${disposition}; filename*=UTF-8''${encodeURIComponent(item.name)}`);
-  if (item.storageKey.startsWith("local/")) return reply.send(createReadStream(localAttachmentPath(item.storageKey)));
+  const etag = `"attachment-${item.id}"`;
+  reply.header("Content-Type", contentType).header("X-Content-Type-Options", "nosniff").header("Content-Disposition", `${disposition}; filename*=UTF-8''${encodeURIComponent(item.name)}`).header("Accept-Ranges", "bytes").header("Cache-Control", "private, max-age=300").header("ETag", etag);
+  if (request.headers["if-none-match"] === etag && !request.headers.range) return reply.code(304).send();
+  const range = byteRange(request.headers.range, item.size);
+  if (range === null) return reply.code(416).header("Content-Range", `bytes */${item.size}`).send();
+  if (range) reply.code(206).header("Content-Range", `bytes ${range.start}-${range.end}/${item.size}`).header("Content-Length", range.end - range.start + 1);
+  else reply.header("Content-Length", item.size);
+  if (item.storageKey.startsWith("local/")) return reply.send(createReadStream(localAttachmentPath(item.storageKey), range ? { start: range.start, end: range.end } : undefined));
   if (!storage || !bucket) return reply.code(503).send({ error: "Попереднє сховище файлів не налаштовано." });
-  const object = await storage.send(new GetObjectCommand({ Bucket: bucket, Key: item.storageKey }));
+  const object = await storage.send(new GetObjectCommand({ Bucket: bucket, Key: item.storageKey, Range: range ? `bytes=${range.start}-${range.end}` : undefined }));
   return reply.send(object.Body);
 });
 app.patch("/api/projects/:id/attachments/:attachmentId", async (request, reply) => {
@@ -1058,6 +1128,7 @@ app.delete("/api/projects/:id/attachments/:attachmentId", async (request, reply)
   if (item === "changed" || item === "unauthorized") return reply.code(item === "changed" ? 409 : 401).send({ error: item === "changed" ? "Права змінилися. Оновіть дані та повторіть дію." : "Сесію завершено." });
   if (item === null) return reply.code(404).send({ error: "Файл не знайдено." });
   if (item === false) return reply.code(403).send({ error: "Можна видалити лише власний файл." });
+  void rm(attachmentThumbnailPath(item.id), { force: true });
   void scheduleCleanup();
   return { ok: true };
 });
