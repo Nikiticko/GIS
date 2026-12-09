@@ -19,7 +19,7 @@ type Screen = "projects" | "schedule" | "archive" | "employees" | "vehicles_sche
 const paths: Record<Screen, string> = { projects: "/projects", schedule: "/schedule", archive: "/archive", employees: "/employees", vehicles_schedule: "/vehicles", users: "/users", directories: "/directories", audit: "/audit", notifications: "/notifications" };
 function screenFromPath(path: string): Screen | null {
   const normalized = path.replace(/\/+$/, "") || "/";
-  if (normalized === "/") return "projects";
+  if (normalized === "/") return "schedule";
   return (Object.keys(paths) as Screen[]).find((key) => paths[key] === normalized) ?? null;
 }
 const statuses = { NEW: "Новий", PLANNED: "Запланований", IN_PROGRESS: "У роботі", COMPLETED: "Завершений" };
@@ -205,8 +205,8 @@ export default function App() {
   const canPlan = admin || head, canCreate = admin || manager;
   const unreadNotifications = data.notifications.filter((item) => !item.readAt).length;
   const nav: { key: Screen; title: string; icon: typeof Users }[] = [
-    { key: "projects", title: employee ? "Мої об’єкти" : manager ? "Мої об’єкти" : "Об’єкти", icon: ClipboardList },
     { key: "schedule", title: "Графік", icon: CalendarDays },
+    { key: "projects", title: employee ? "Мої об’єкти" : manager ? "Мої об’єкти" : "Об’єкти", icon: ClipboardList },
     ...(!employee ? [{ key: "archive" as const, title: "Архів", icon: Archive }] : []),
     ...(admin || head || manager ? [{ key: "employees" as const, title: "Працівники", icon: Users }] : []),
     ...(admin || head || manager ? [{ key: "vehicles_schedule" as const, title: "Автомобілі", icon: Car }] : []),
@@ -222,7 +222,7 @@ export default function App() {
     <div className="production-layout"><nav className="production-nav" aria-label="Основна навігація">{nav.map(({ key, title, icon: Icon }) => <a key={key} href={paths[key]} className={`nav-link ${effectiveScreen === key ? "active" : ""}`} aria-current={effectiveScreen === key ? "page" : undefined} onClick={(event) => navigate(event, key)}><Icon size={17} />{title}</a>)}</nav>
       <main className="main-content"><div className="content-inner">
         {connectionError && <div className="connection-alert" role="alert">{connectionError} <button onClick={() => void loadSession()}>Повторити</button></div>}
-        {!effectiveScreen && <section className="page-stack"><div className="page-heading"><h1>{screen ? "Доступ до сторінки обмежено" : "Сторінку не знайдено"}</h1></div><a href={paths.projects} onClick={(event) => navigate(event, "projects")}>Перейти до об’єктів</a></section>}
+        {!effectiveScreen && <section className="page-stack"><div className="page-heading"><h1>{screen ? "Доступ до сторінки обмежено" : "Сторінку не знайдено"}</h1></div><a href={paths.schedule} onClick={(event) => navigate(event, "schedule")}>Перейти до графіка</a></section>}
         {(effectiveScreen === "projects" || effectiveScreen === "archive") && <section className="page-stack"><div className="page-heading"><div><p className="eyebrow">ВИРОБНИЦТВО</p><h1>{effectiveScreen === "archive" ? "Архів об’єктів" : manager || employee ? "Мої об’єкти" : "Об’єкти"}</h1></div>{effectiveScreen === "projects" && canCreate && <Button onClick={() => { setCreateDates(undefined); setModal("create"); }}><Plus data-icon="inline-start" />Новий об’єкт</Button>}{effectiveScreen === "archive" && admin && Boolean(data.archive.length) && <Button variant="destructive" disabled={busy} onClick={() => { if (window.confirm("Безповоротно видалити весь архів разом із файлами та історією?")) void perform(async () => { await api.clearArchive(); setModal(null); setDetail(null); await reload(); }); }}>Очистити весь архів</Button>}</div><ProductionProjectList rows={currentRows} open={openProject} filters={effectiveScreen === "projects"} showManagerFilter={effectiveScreen === "projects" && (admin || head)} purge={effectiveScreen === "archive" && admin ? (id) => { if (window.confirm("Безповоротно видалити цей об’єкт разом із файлами та історією?")) void perform(async () => { await api.purgeArchivedProject(id); if (detail?.project.id === id) { setModal(null); setDetail(null); } await reload(); }); } : undefined} /></section>}
         {effectiveScreen === "schedule" && <ProductionMonthCalendar rows={data.schedule} employeeId={employee ? user.id : undefined} onSelectDates={canCreate ? (desiredStart, desiredEnd) => { setCreateDates({ desiredStart, desiredEnd }); setModal("create"); } : undefined} onOpen={(id) => void openProject(id)} />}
         {effectiveScreen === "employees" && <ProductionEmployeeSchedule employees={data.employees} rows={data.schedule} onOpen={(id) => void openProject(id)} />}
