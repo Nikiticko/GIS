@@ -48,6 +48,28 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
 
+function uploadAttachment(id: string, file: File, onProgress?: (progress: number) => void) {
+  return new Promise<Attachment>((resolve, reject) => {
+    const form = new FormData();
+    form.append("file", file);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/projects/${id}/attachments`);
+    xhr.responseType = "json";
+    xhr.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable) onProgress?.(Math.min(1, event.loaded / event.total));
+    });
+    xhr.addEventListener("load", () => {
+      const data = xhr.response as Attachment | { error?: string } | null;
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress?.(1);
+        resolve(data as Attachment);
+      } else reject(new ApiError(xhr.status, data && "error" in data ? data.error || "Не вдалося виконати запит." : "Не вдалося виконати запит."));
+    });
+    xhr.addEventListener("error", () => reject(new ApiError(0, "Не вдалося з’єднатися із сервером.")));
+    xhr.send(form);
+  });
+}
+
 export const api = {
   me: () => request<CurrentUser>("/auth/me"),
   login: (code: string) => request<CurrentUser>("/auth/login", json("POST", { code })),
@@ -80,7 +102,7 @@ export const api = {
   savePlan: (id: string, plan: Plan) => request<{ ok: boolean; conflicts: Conflicts }>(`/projects/${id}/planning`, json("PUT", plan)),
   availability: (id: string, start: string, end: string) => request<Availability>(`/projects/${id}/availability?${new URLSearchParams({ start, end })}`),
   attachments: (id: string) => request<Attachment[]>(`/projects/${id}/attachments`),
-  upload: (id: string, file: File) => { const form = new FormData(); form.append("file", file); return request<Attachment>(`/projects/${id}/attachments`, { method: "POST", body: form }); },
+  upload: uploadAttachment,
   attachmentUrl: (id: string, fileId: string) => `/api/projects/${id}/attachments/${fileId}`,
   updateAttachment: (id: string, fileId: string, name: string, expectedName: string) => request<Attachment>(`/projects/${id}/attachments/${fileId}`, json("PATCH", { name, expectedName })),
   deleteAttachment: (id: string, fileId: string) => request<{ ok: boolean }>(`/projects/${id}/attachments/${fileId}`, { method: "DELETE" }),

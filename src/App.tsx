@@ -42,9 +42,11 @@ export default function App() {
   const [createDates, setCreateDates] = useState<{ desiredStart: string; desiredEnd: string }>();
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState("");
   const openedProjectFromUrl = useRef<string | null>(null);
   const initialLoadStarted = useRef(false);
+  const uploadProgressTimer = useRef<number | null>(null);
 
   const refresh = useCallback(async (current: CurrentUser) => {
     const admin = current.role === "ADMIN", head = current.role === "PRODUCTION_HEAD", manager = current.role === "MANAGER", employee = current.role === "PRODUCTION_EMPLOYEE";
@@ -190,14 +192,25 @@ export default function App() {
   async function uploadFiles(projectId: string, files: File[]) {
     const failed: string[] = [];
     if (!files.length) return failed;
+    const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+    const uploadQueue = files.map((file, index) => ({ file, index })).sort((left, right) => right.file.size - left.file.size);
+    const loadedBytes = new Map<number, number>();
+    const updateProgress = () => setUploadProgress(totalBytes ? Math.round(Array.from(loadedBytes.values()).reduce((sum, size) => sum + size, 0) / totalBytes * 100) : 100);
+    if (uploadProgressTimer.current !== null) window.clearTimeout(uploadProgressTimer.current);
     setUploading(true);
+    setUploadProgress(0);
     try {
-      for (let index = 0; index < files.length; index += 2) {
-        await Promise.all(files.slice(index, index + 2).map(async (file) => {
-          try { await api.upload(projectId, file); } catch { failed.push(file.name); }
+      for (let index = 0; index < uploadQueue.length; index += 2) {
+        await Promise.all(uploadQueue.slice(index, index + 2).map(async ({ file, index: fileIndex }) => {
+          try { await api.upload(projectId, file, (progress) => { loadedBytes.set(fileIndex, file.size * progress); updateProgress(); }); }
+          catch { failed.push(file.name); }
+          finally { loadedBytes.set(fileIndex, file.size); updateProgress(); }
         }));
       }
-    } finally { setUploading(false); }
+    } finally {
+      setUploading(false);
+      uploadProgressTimer.current = window.setTimeout(() => { setUploadProgress(null); uploadProgressTimer.current = null; }, 600);
+    }
     return failed;
   }
   function reportFailedUploads(failed: string[]) {
@@ -248,6 +261,7 @@ export default function App() {
   const canEdit = Boolean(detail && !detail.project.archivedAt && (admin || head || (manager && detail.project.managerId === user.id)));
   return <div className="app-shell">
     {statusMessage && <div className="toast-message" role="status"><CheckCircle2 size={16} />{statusMessage}</div>}
+    {uploadProgress !== null && <div className="upload-progress" role="status" aria-live="polite"><div><strong>Завантаження вкладень</strong><span>{uploadProgress}%</span></div><div className="upload-progress-track" role="progressbar" aria-label="Завантаження вкладень" aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadProgress}><span style={{ width: `${uploadProgress}%` }} /></div></div>}
     <header className="topbar"><div className="brand-lockup"><div className="brand-mark"><img src="/assets/gis-logo.png" alt="" /></div><div><strong>GIS Calendar</strong><span>ВИРОБНИЦТВО</span></div></div><div className="production-account"><span className="account-name">{user.name}</span>{!user.telegramLinked && <Button className="telegram-connect-button" variant="outline" onClick={() => void connectTelegram()} disabled={busy} aria-label="Підключити Telegram"><Send data-icon="inline-start" /><span className="telegram-connect-label">Підключити Telegram</span></Button>}<Button variant="outline" onClick={() => void logout()} disabled={busy}><LogOut data-icon="inline-start" />Вийти</Button></div></header>
     <div className="production-layout"><nav className="production-nav" aria-label="Основна навігація">{nav.map(({ key, title, icon: Icon }) => <a key={key} href={paths[key]} className={`nav-link ${effectiveScreen === key ? "active" : ""}`} aria-current={effectiveScreen === key ? "page" : undefined} onClick={(event) => navigate(event, key)}><Icon size={17} />{title}</a>)}</nav>
       <main className="main-content"><div className="content-inner">

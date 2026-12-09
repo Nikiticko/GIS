@@ -1069,8 +1069,8 @@ app.get("/api/projects/:id/attachments/:attachmentId", async (request, reply) =>
   if (!await attachmentAccess(params.data.id, actor, false)) return reply.code(403).send({ error: "Недостатньо прав." });
   const [item] = await db.select().from(attachments).where(and(eq(attachments.id, params.data.attachmentId), eq(attachments.projectId, params.data.id), isNull(attachments.deletedAt)));
   if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
-  const previewTypes = new Set(["application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "text/plain", "text/csv"]);
-  const contentType = previewTypes.has(item.contentType.toLowerCase()) ? item.contentType.toLowerCase() : "application/octet-stream";
+  const storedContentType = item.contentType.toLowerCase();
+  const contentType = storedContentType === "application/pdf" || storedContentType.startsWith("image/") || storedContentType.startsWith("video/") || storedContentType.startsWith("audio/") || storedContentType.startsWith("text/") ? storedContentType : "application/octet-stream";
   const disposition = contentType === "application/octet-stream" ? "attachment" : "inline";
   const etag = `"attachment-${item.id}"`;
   reply.header("Content-Type", contentType).header("X-Content-Type-Options", "nosniff").header("Content-Disposition", `${disposition}; filename*=UTF-8''${encodeURIComponent(item.name)}`).header("Accept-Ranges", "bytes").header("Cache-Control", "private, max-age=300").header("ETag", etag);
