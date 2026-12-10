@@ -10,14 +10,17 @@ import { FileSelection } from "@/components/FileSelection";
 type Values = { name: string; managerId: string; workTypeId: string; address: string; locationUrl: string; volume: string; information: string; desiredStart: string; desiredEnd: string };
 const empty: Values = { name: "", managerId: "", workTypeId: "", address: "", locationUrl: "", volume: "", information: "", desiredStart: "", desiredEnd: "" };
 const isMapLink = (value: string) => /^https?:\/\//i.test(value.trim());
+const isInject = (name: string | undefined) => name?.trim().toUpperCase() === "INJECT";
 
 export function ProductionProjectForm({ workTypes, managers, isAdmin, initial, initialDates, isManager, onSave, onCancel }: {
   workTypes: WorkType[]; managers: User[]; isAdmin: boolean; initial?: Project; isManager?: boolean;
   initialDates?: { desiredStart: string; desiredEnd: string };
   onSave: (values: ProjectValues, files: File[]) => Promise<void>; onCancel: () => void;
 }) {
-  const [values, setValues] = useState<Values>(() => initial ? { name: initial.name, managerId: initial.managerId, workTypeId: initial.workTypeId, address: initial.address, locationUrl: isMapLink(initial.locationUrl ?? "") ? initial.locationUrl! : "", volume: initial.volume ?? "", information: initial.information ?? "", desiredStart: initial.desiredStart ?? "", desiredEnd: initial.desiredEnd ?? "" } : { ...empty, ...initialDates });
-  const restricted = Boolean(initial?.plannedStart && isManager);
+  const initialIsInject = Boolean(initial && isInject(workTypes.find((type) => type.id === initial.workTypeId)?.name));
+  const [values, setValues] = useState<Values>(() => initial ? { name: initial.name, managerId: initial.managerId, workTypeId: initial.workTypeId, address: initial.address, locationUrl: isMapLink(initial.locationUrl ?? "") ? initial.locationUrl! : "", volume: initial.volume ?? "", information: initial.information ?? "", desiredStart: initialIsInject ? initial.plannedStart ?? "" : initial.desiredStart ?? "", desiredEnd: initialIsInject ? initial.plannedEnd ?? "" : initial.desiredEnd ?? "" } : { ...empty, ...initialDates });
+  const inject = isInject(workTypes.find((type) => type.id === values.workTypeId)?.name);
+  const restricted = Boolean(initial?.plannedStart && isManager && !initialIsInject && !inject);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
@@ -41,7 +44,7 @@ export function ProductionProjectForm({ workTypes, managers, isAdmin, initial, i
     <div className="field"><Label htmlFor="project-address">Адреса</Label><Input id="project-address" value={values.address} onChange={(event) => change("address", event.target.value)} required /></div>
     <div className="field"><Label htmlFor="project-location-url">Локація (необов’язково)</Label><div className="location-url-row"><Input id="project-location-url" type="url" inputMode="url" placeholder="Вставте посилання з Google Maps або іншої мапи" value={values.locationUrl} onChange={(event) => change("locationUrl", event.target.value)} />{isMapLink(values.locationUrl) && <Button type="button" variant="outline" onClick={() => window.open(values.locationUrl.trim(), "_blank", "noopener,noreferrer")}>Відкрити</Button>}</div></div>
     <div className="field"><Label htmlFor="project-volume">Обсяг робіт</Label><Input id="project-volume" required={!initial || Boolean(initial.volume)} value={values.volume} onChange={(event) => change("volume", event.target.value)} /></div>
-    <div className="planning-dates"><div className="field"><Label htmlFor="desired-start">Бажаний початок</Label><DateInput id="desired-start" required={!initial || Boolean(initial.desiredStart)} disabled={restricted} value={values.desiredStart} onValueChange={(value) => change("desiredStart", value)} /></div><span className="date-arrow">—</span><div className="field"><Label htmlFor="desired-end">Бажане завершення</Label><DateInput id="desired-end" required={!initial || Boolean(initial.desiredEnd)} disabled={restricted} value={values.desiredEnd} onValueChange={(value) => change("desiredEnd", value)} /></div></div>
+    <div className="planning-dates"><div className="field"><Label htmlFor="desired-start">{inject ? "Плановий початок" : "Бажаний початок"}</Label><DateInput id="desired-start" required disabled={restricted} value={values.desiredStart} onValueChange={(value) => change("desiredStart", value)} /></div><span className="date-arrow">—</span><div className="field"><Label htmlFor="desired-end">{inject ? "Планове завершення" : "Бажане завершення"}</Label><DateInput id="desired-end" required disabled={restricted} value={values.desiredEnd} onValueChange={(value) => change("desiredEnd", value)} /></div></div>
     <div className="field"><Label htmlFor="project-info">Коментар (необов’язково)</Label><Textarea id="project-info" value={values.information} onChange={(event) => change("information", event.target.value)} rows={3} /></div>
     {!initial && <div className="field"><Label htmlFor="project-files">Вкладення (необов’язково)</Label><FileSelection id="project-files" files={files} disabled={saving} onChange={setFiles} /></div>}
     {error && <p className="form-error" role="alert">{error}</p>}
