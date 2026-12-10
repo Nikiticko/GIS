@@ -3,16 +3,15 @@ import { Check, File as FileIcon, FileImage, FileText, Pencil, Trash2, Upload, X
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-export function FileSelection({ id, files, disabled, onChange }: { id: string; files: File[]; disabled?: boolean; onChange: (files: File[]) => void }) {
+export function FileSelection({ id, files, disabled, onChange, showPicker = true }: { id: string; files: File[]; disabled?: boolean; onChange: (files: File[]) => void; showPicker?: boolean }) {
   const input = useRef<HTMLInputElement>(null);
   return <div className="pending-files">
-    <Input ref={input} id={id} className="attachments-input" type="file" multiple disabled={disabled} onChange={(event) => {
+    {showPicker && <><Input ref={input} id={id} className="attachments-input" type="file" multiple disabled={disabled} onChange={(event) => {
       const selected = Array.from(event.target.files ?? []);
       event.target.value = "";
       if (selected.length) onChange([...files, ...selected]);
-    }} />
-    <Button type="button" variant="outline" disabled={disabled} onClick={() => input.current?.click()}><Upload data-icon="inline-start" />Обрати файли</Button>
-    {files.length ? <div className="pending-files-list">{files.map((file, index) => <PendingFileTile key={`${file.name}-${file.size}-${file.lastModified}-${index}`} file={file} disabled={disabled} onRename={(name) => onChange(files.map((item, fileIndex) => fileIndex === index ? new File([item], name, { type: item.type, lastModified: item.lastModified }) : item))} onRemove={() => onChange(files.filter((_, fileIndex) => fileIndex !== index))} />)}</div> : <span>Файли не вибрано</span>}
+    }} /><Button type="button" variant="outline" disabled={disabled} onClick={() => input.current?.click()}><Upload data-icon="inline-start" />Обрати файли</Button></>}
+    {files.length ? <div className="pending-files-list">{files.map((file, index) => <PendingFileTile key={`${file.name}-${file.size}-${file.lastModified}-${index}`} file={file} disabled={disabled} onRename={(name) => onChange(files.map((item, fileIndex) => fileIndex === index ? new File([item], name, { type: item.type, lastModified: item.lastModified }) : item))} onRemove={() => onChange(files.filter((_, fileIndex) => fileIndex !== index))} />)}</div> : showPicker ? <span>Файли не вибрано</span> : null}
   </div>;
 }
 

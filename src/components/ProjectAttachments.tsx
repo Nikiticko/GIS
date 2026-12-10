@@ -4,6 +4,7 @@ import { Check, File, FileArchive, FileImage, FileText, Pencil, Trash2, Upload, 
 import { type Attachment } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { FileSelection } from "@/components/FileSelection";
 
 function fileIcon(contentType: string) {
   if (contentType.startsWith("image/")) return FileImage;
@@ -22,7 +23,7 @@ function canPreview(contentType: string) {
   return contentType.startsWith("image/") || contentType.startsWith("video/") || contentType.startsWith("audio/") || contentType.startsWith("text/") || contentType === "application/pdf";
 }
 
-export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, canRename = true, busy, attachmentUrl, onUpload, onRename, onDelete, title = "Вкладення", emptyText = "До об’єкта ще не додано файлів." }: {
+export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, canRename = true, busy, attachmentUrl, onUpload, onRename, onDelete, title = "Вкладення", emptyText = "До об’єкта ще не додано файлів.", pendingFiles, onPendingFilesChange }: {
   attachments: Attachment[];
   projectId: string;
   canAdd: boolean;
@@ -35,6 +36,8 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
   onDelete: (attachment: Attachment) => Promise<void>;
   title?: string;
   emptyText?: string;
+  pendingFiles?: File[];
+  onPendingFilesChange?: (files: File[]) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<Attachment | null>(null);
@@ -47,16 +50,21 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
     return () => { document.body.style.overflow = overflow; window.removeEventListener("keydown", close); };
   }, [preview]);
   const previewUrl = preview ? attachmentUrl(projectId, preview.id) : "";
+  const visibleFileCount = attachments.length + (pendingFiles?.length ?? 0);
   return <section className="attachments-section">
     <div className="attachments-heading">
-      <div><strong>{title}</strong><span>{attachments.length ? fileCount(attachments.length) : "Файлів немає"}</span></div>
+      <div><strong>{title}</strong><span>{visibleFileCount ? fileCount(visibleFileCount) : "Файлів немає"}</span></div>
       {canAdd && <><Input ref={input} className="attachments-input" type="file" multiple disabled={busy} onChange={(event) => {
         const files = Array.from(event.target.files ?? []);
         event.target.value = "";
-        if (files.length) void onUpload(files);
+        if (files.length) {
+          if (pendingFiles && onPendingFilesChange) onPendingFilesChange([...pendingFiles, ...files]);
+          else void onUpload(files);
+        }
       }} /><Button type="button" variant="outline" disabled={busy} onClick={() => input.current?.click()}><Upload data-icon="inline-start" />{busy ? "Завантаження…" : "Додати файли"}</Button></>}
     </div>
-    {attachments.length ? <div className="attachments-list">{attachments.map((attachment) => <AttachmentTile key={attachment.id} attachment={attachment} url={attachmentUrl(projectId, attachment.id)} editable={canDelete(attachment)} renameable={canRename && canDelete(attachment)} busy={busy} onPreview={() => setPreview(attachment)} onRename={onRename} onDelete={onDelete} />)}</div> : <div className="attachments-empty"><File /><span>{emptyText}</span></div>}
+    {attachments.length ? <div className="attachments-list">{attachments.map((attachment) => <AttachmentTile key={attachment.id} attachment={attachment} url={attachmentUrl(projectId, attachment.id)} editable={canDelete(attachment)} renameable={canRename && canDelete(attachment)} busy={busy} onPreview={() => setPreview(attachment)} onRename={onRename} onDelete={onDelete} />)}</div> : pendingFiles?.length ? null : <div className="attachments-empty"><File /><span>{emptyText}</span></div>}
+    {pendingFiles && onPendingFilesChange && <FileSelection id={`pending-attachments-${projectId}`} files={pendingFiles} disabled={busy} onChange={onPendingFilesChange} showPicker={false} />}
     {preview && createPortal(<div className="attachment-viewer" role="dialog" aria-modal="true" aria-label={`Перегляд ${preview.name}`} onClick={() => setPreview(null)}>
       <div className="attachment-viewer-panel" onClick={(event) => event.stopPropagation()}>
         <header><strong title={preview.name}>{preview.name}</strong><Button type="button" variant="secondary" size="icon" aria-label="Закрити перегляд" title="Закрити" onClick={() => setPreview(null)}><X /></Button></header>
