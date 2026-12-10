@@ -5,6 +5,7 @@ import { type Attachment } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FileSelection } from "@/components/FileSelection";
+import { PdfThumbnail } from "@/components/PdfThumbnail";
 
 function fileIcon(contentType: string) {
   if (contentType.startsWith("image/")) return FileImage;
@@ -85,7 +86,7 @@ function AttachmentTile({ attachment, url, editable, renameable, busy, onPreview
   };
   return <article className="attachment-item">
     <a className="attachment-preview" href={url} aria-label={`Відкрити ${attachment.name}`} title="Відкрити файл" onClick={(event) => { if (canPreview(attachment.contentType)) { event.preventDefault(); onPreview(); } }}>
-      <div className="attachment-media">{attachment.contentType.startsWith("image/") ? <img src={`${url}/thumbnail`} alt="" loading="lazy" /> : <Icon />}</div>
+      <div className="attachment-media">{attachment.contentType.startsWith("image/") ? <img src={`${url}/thumbnail`} alt="" loading="lazy" /> : attachment.contentType === "application/pdf" ? <PdfThumbnail url={url} /> : <Icon />}</div>
     </a>
     {!editing && (renameable ? <button className="attachment-name" type="button" disabled={busy} title="Перейменувати" onClick={() => setEditing(true)}>{attachment.name}</button> : <strong className="attachment-name" title={attachment.name}>{attachment.name}</strong>)}
     {editable && !editing && <div className="attachment-actions">{renameable && <Button type="button" variant="secondary" size="icon-xs" disabled={busy} aria-label={`Перейменувати ${attachment.name}`} title="Перейменувати" onClick={() => setEditing(true)}><Pencil /></Button>}<Button type="button" variant="destructive" size="icon-xs" disabled={busy} aria-label={`Видалити ${attachment.name}`} title="Видалити" onClick={() => { if (window.confirm(`Видалити файл «${attachment.name}»?`)) void onDelete(attachment); }}><Trash2 /></Button></div>}
