@@ -336,6 +336,7 @@ button:disabled { cursor: not-allowed; }
 .date-calendar-grid { gap: 3px; }
 .date-calendar-grid button { aspect-ratio: 1; min-width: 0; padding: 0; border: 0; border-radius: 8px; color: #38546b; background: transparent; font-size: 12px; cursor: pointer; }
 .date-calendar-grid button:hover { background: #edf4f8; }
+.date-calendar-grid button:disabled { color: #d4dbe0; background: transparent; cursor: not-allowed; }
 .date-calendar-grid button.outside-month { color: #b8c1c9; }
 .date-calendar-grid button.is-today { box-shadow: inset 0 0 0 1px #ff8a27; }
 .date-calendar-grid button.is-selected { color: #fff; background: #ff7a00; box-shadow: none; font-weight: 700; }
@@ -343,6 +344,7 @@ button:disabled { cursor: not-allowed; }
 .date-calendar-footer { gap: 8px; margin-top: 14px; padding-top: 13px; border-top: 1px solid #e5ebf0; }
 .date-calendar-footer button { min-height: 38px; padding: 0 13px; border: 1px solid #dbe5ed; border-radius: 8px; color: #49657b; background: #fff; font-size: 11px; font-weight: 650; cursor: pointer; }
 .date-calendar-footer button:first-child { color: #fff; background: #173f61; border-color: #173f61; }
+.date-calendar-footer button:disabled { opacity: .45; cursor: not-allowed; }
 .field label { color: #5d7082; font-size: 10px; font-weight: 600; }
 .field input, .field select, .field textarea { border-color: #dfe7ee; border-radius: 7px; font-size: 11px; }
 .field input:focus-visible, .field select:focus-visible, .field textarea:focus-visible { border-color: #8caac7; box-shadow: 0 0 0 3px #8caac71c; }

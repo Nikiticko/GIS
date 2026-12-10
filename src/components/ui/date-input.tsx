@@ -4,7 +4,7 @@ import { CalendarDays, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { formatDate, maskDate, parseDate } from "@/lib/date";
 import { Input } from "@/components/ui/input";
 
-type DateInputProps = Omit<ComponentProps<typeof Input>, "type" | "value" | "onChange"> & { value: string; onValueChange: (value: string) => void };
+type DateInputProps = Omit<ComponentProps<typeof Input>, "type" | "value" | "onChange" | "min" | "max"> & { value: string; min?: string; max?: string; onValueChange: (value: string) => void };
 
 const monthNames = ["Січень", "Лютий", "Березень", "Квітень", "Травень", "Червень", "Липень", "Серпень", "Вересень", "Жовтень", "Листопад", "Грудень"];
 const weekDays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"];
@@ -28,12 +28,13 @@ function getMonthDays(month: Date) {
   return Array.from({ length: 42 }, (_, index) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + index));
 }
 
-function DateCalendar({ value, onSelect, onClose }: { value: string; onSelect: (value: string) => void; onClose: () => void }) {
+function DateCalendar({ value, min, max, onSelect, onClose }: { value: string; min?: string; max?: string; onSelect: (value: string) => void; onClose: () => void }) {
   const selected = fromIso(value);
   const today = new Date();
   const [month, setMonth] = useState(() => selected ?? today);
   const initialButton = useRef<HTMLButtonElement>(null);
   const todayIso = toIso(today);
+  const todayDisabled = Boolean((min && todayIso < min) || (max && todayIso > max));
 
   useEffect(() => {
     initialButton.current?.focus();
@@ -61,6 +62,7 @@ function DateCalendar({ value, onSelect, onClose }: { value: string; onSelect: (
           const iso = toIso(date);
           const isSelected = iso === value;
           const isToday = iso === todayIso;
+          const isDisabled = Boolean((min && iso < min) || (max && iso > max));
           return <button
             ref={isSelected || (!value && isToday) ? initialButton : undefined}
             type="button"
@@ -69,17 +71,18 @@ function DateCalendar({ value, onSelect, onClose }: { value: string; onSelect: (
             aria-label={formatDate(iso)}
             aria-current={isToday ? "date" : undefined}
             aria-pressed={isSelected}
+            disabled={isDisabled}
             onClick={() => onSelect(iso)}
           >{date.getDate()}</button>;
         })}</div>
-        <footer className="date-calendar-footer"><button type="button" onClick={() => onSelect(todayIso)}>Сьогодні</button><button type="button" onClick={onClose}>Закрити</button></footer>
+        <footer className="date-calendar-footer"><button type="button" disabled={todayDisabled} onClick={() => onSelect(todayIso)}>Сьогодні</button><button type="button" onClick={onClose}>Закрити</button></footer>
       </section>
     </div>,
     document.body,
   );
 }
 
-export function DateInput({ value, onValueChange, ...props }: DateInputProps) {
+export function DateInput({ value, onValueChange, min, max, ...props }: DateInputProps) {
   const [display, setDisplay] = useState(() => value ? formatDate(value, "") : "");
   const [open, setOpen] = useState(false);
 
@@ -94,10 +97,11 @@ export function DateInput({ value, onValueChange, ...props }: DateInputProps) {
   return <div className="date-input-row">
     <Input {...props} type="text" inputMode="numeric" autoComplete="off" placeholder="дд/мм/рррр" maxLength={10} pattern="\d{2}/\d{2}/\d{4}" value={display} onChange={(event) => {
       const next = maskDate(event.target.value);
+      const parsed = parseDate(next);
       setDisplay(next);
-      onValueChange(parseDate(next));
+      onValueChange(parsed && (!min || parsed >= min) && (!max || parsed <= max) ? parsed : "");
     }} />
     <button className="date-picker-button" type="button" disabled={props.disabled} aria-label="Вибрати дату в календарі" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}><CalendarDays /></button>
-    {open && <DateCalendar value={value} onSelect={select} onClose={() => setOpen(false)} />}
+    {open && <DateCalendar value={value} min={min} max={max} onSelect={select} onClose={() => setOpen(false)} />}
   </div>;
 }
