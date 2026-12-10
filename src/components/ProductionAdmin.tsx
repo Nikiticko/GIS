@@ -70,8 +70,8 @@ export function ProductionUsers({ users, refresh }: { users: User[]; refresh: ()
     <div className="production-list">{filteredUsers.map((user) => <UserCard key={user.id} user={user} pending={pending} act={act} />)}{!filteredUsers.length && <div className="empty-state">Користувачів за вибраними умовами не знайдено.</div>}</div>
   </section>;
 }
-type UserDraft = { base: User; name: string; phone: string; role: Role; foreman: boolean };
-function userDraft(user: User): UserDraft { return { base: user, name: user.name, phone: user.phone ?? "", role: user.role, foreman: user.foreman }; }
+type UserDraft = { base: User; name: string; phone: string; role: Role; foreman: boolean; confidentialAccess: boolean };
+function userDraft(user: User): UserDraft { return { base: user, name: user.name, phone: user.phone ?? "", role: user.role, foreman: user.foreman, confidentialAccess: user.confidentialAccess }; }
 function UserCard({ user, pending, act }: { user: User; pending: boolean; act: (work: () => Promise<unknown>) => Promise<void> }) {
   const [draft, setDraft] = useState<UserDraft | null>(null);
   const [showCode, setShowCode] = useState(false);
@@ -81,12 +81,13 @@ function UserCard({ user, pending, act }: { user: User; pending: boolean; act: (
   function edit(changes: Partial<Omit<UserDraft, "base">>) { setDraft((current) => ({ ...(current ?? userDraft(user)), ...changes })); }
   function save() {
     if (!draft) return;
-    const changes: Partial<Pick<User, "name" | "phone" | "foreman"> & { role: Exclude<Role, "ADMIN"> }> = {};
+    const changes: Partial<Pick<User, "name" | "phone" | "foreman" | "confidentialAccess"> & { role: Exclude<Role, "ADMIN"> }> = {};
     const name = draft.name.trim(), phone = draft.phone.trim() || null;
     if (name !== draft.base.name) changes.name = name;
     if (phone !== draft.base.phone) changes.phone = phone;
     if (!admin && draft.role !== draft.base.role) changes.role = draft.role as Exclude<Role, "ADMIN">;
     if (!admin && draft.foreman !== draft.base.foreman) changes.foreman = draft.foreman;
+    if (draft.confidentialAccess !== draft.base.confidentialAccess) changes.confidentialAccess = draft.confidentialAccess;
     if (!Object.keys(changes).length) { setDraft(null); return; }
     void act(async () => { await api.updateUser(user.id, { ...changes, expectedUpdatedAt: draft.base.updatedAt }); setDraft(null); });
   }
@@ -96,6 +97,7 @@ function UserCard({ user, pending, act }: { user: User; pending: boolean; act: (
     <label>ПІБ<Input value={values.name} onChange={(event) => edit({ name: event.target.value })} /></label><label>Телефон<Input value={values.phone} type="tel" onChange={(event) => edit({ phone: event.target.value })} /></label>
     {!admin && <label>Роль<select className="form-select" value={values.role} onChange={(event) => { const role = event.target.value as Role; edit({ role, ...(role !== "PRODUCTION_EMPLOYEE" ? { foreman: false } : {}) }); }}>{Object.entries(roles).filter(([key]) => key !== "ADMIN").map(([key, title]) => <option value={key} key={key}>{title}</option>)}</select></label>}
     {values.role === "PRODUCTION_EMPLOYEE" && <label><input type="checkbox" checked={values.foreman} onChange={(event) => edit({ foreman: event.target.checked })} /> Бригадир</label>}
+    <label><input type="checkbox" checked={values.confidentialAccess} onChange={(event) => edit({ confidentialAccess: event.target.checked })} /> Доступ до конфіденційної інформації</label>
     <div className="production-actions"><Button type="button" variant="outline" disabled={pending || !values.name.trim() || stale} onClick={save}>Зберегти</Button>
       {!admin && <Button type="button" variant="outline" disabled={pending} onClick={() => void act(() => api.updateUser(user.id, { active: !user.active, expectedUpdatedAt: user.updatedAt }))}>{user.active ? "Деактивувати" : "Активувати"}</Button>}
       <Button type="button" variant="outline" disabled={pending} onClick={() => setShowCode((current) => !current)}>{showCode ? "Приховати код" : "Показати код"}</Button>
@@ -153,8 +155,8 @@ function VehicleCard({ vehicle, pending, act }: { vehicle: Vehicle; pending: boo
     <div className="production-row"><Input aria-label="Назва автомобіля" value={values.name} onChange={(event) => edit({ name: event.target.value })} /><Input aria-label="Державний номер" value={values.registration} onChange={(event) => edit({ registration: event.target.value })} /><Button variant="outline" disabled={pending || !values.name.trim() || !values.registration.trim() || stale} onClick={save}>Зберегти</Button><Button variant="outline" disabled={pending} onClick={() => void act(() => api.updateVehicle(vehicle.id, { active: !vehicle.active, expected: vehicleExpected(vehicle) }))}>{vehicle.active ? "Деактивувати" : "Активувати"}</Button></div>
   </div>;
 }
-const auditActions: Record<string, string> = { CREATE: "Створення", UPDATE: "Зміна", ARCHIVE: "Архівування", DELETE: "Видалення", REISSUE_KEY_CODE: "Перевипуск ключ-коду", REVOKE_SESSIONS: "Завершення сесій", TELEGRAM_UNLINK: "Відв’язування Telegram" };
-const auditEntities: Record<string, string> = { user: "Користувач", project: "Об’єкт", attachment: "Вкладення", "work-types": "Тип робіт", vehicles: "Автомобіль" };
+const auditActions: Record<string, string> = { CREATE: "Створення", UPDATE: "Зміна", ARCHIVE: "Архівування", DELETE: "Видалення", REISSUE_KEY_CODE: "Перевипуск ключ-коду", REVOKE_SESSIONS: "Завершення сесій", TELEGRAM_UNLINK: "Відв’язування Telegram", CONFIDENTIAL_ACCESS_GRANT: "Надання доступу до конфіденційної інформації", CONFIDENTIAL_ACCESS_REVOKE: "Відкликання доступу до конфіденційної інформації" };
+const auditEntities: Record<string, string> = { user: "Користувач", project: "Об’єкт", attachment: "Вкладення", project_confidential: "Конфіденційні дані", confidential_attachment: "Конфіденційне вкладення", "work-types": "Тип робіт", vehicles: "Автомобіль" };
 const auditFields: Record<string, string> = { name: "Назва / ПІБ", role: "Роль", phone: "Телефон", active: "Активність", foreman: "Бригадир", managerId: "Відповідальний менеджер", workTypeId: "Тип робіт", address: "Адреса", locationUrl: "Локація", volume: "Обсяг робіт", information: "Додаткова інформація", desiredStart: "Бажаний початок", desiredEnd: "Бажане завершення", plannedStart: "Плановий початок", plannedEnd: "Планове завершення", employees: "Команда", responsible: "Відповідальний", vehicles: "Автомобілі", registration: "Державний номер", archivedAt: "Час архівування" };
 export function ProductionAudit({ entries, users, projects, workTypes, vehicles }: { entries: AuditEntry[]; users: User[]; projects: ProjectRow[]; workTypes: WorkType[]; vehicles: Vehicle[] }) {
   const names = new Map<string, string>();

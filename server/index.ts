@@ -13,8 +13,9 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { z } from "zod";
 import sharp from "sharp";
-import { assignments, attachments, audit, notificationBatches, notifications, projects, projectVehicles, sessions, storageDeletionJobs, telegramAttachmentDeliveries, telegramDeliveries, telegramLinks, telegramLinkTokens, users, vehicles, workTypes, type NotificationPayload } from "./schema.js";
+import { assignments, attachments, audit, confidentialAttachments, notificationBatches, notifications, projectConfidential, projects, projectVehicles, sessions, storageDeletionJobs, telegramAttachmentDeliveries, telegramDeliveries, telegramLinks, telegramLinkTokens, users, vehicles, workTypes, type NotificationPayload } from "./schema.js";
 import { telegramDeliveryIsTerminal, telegramMessage } from "./telegram.js";
+import { confidentialAccess } from "./confidential-access.js";
 
 const logFile = resolve(process.env.LOG_FILE || "logs/gis-api.log");
 if (process.env.NODE_ENV !== "production") {
@@ -100,7 +101,7 @@ async function storedAttachmentStream(key: string) {
   if (!object.Body) throw new Error("Файл вкладення не знайдено");
   return Readable.from(await object.Body.transformToByteArray());
 }
-async function ensureAttachmentThumbnail(item: typeof attachments.$inferSelect) {
+async function ensureAttachmentThumbnail(item: { id: string; storageKey: string; contentType: string }) {
   const path = attachmentThumbnailPath(item.id);
   try { await stat(path); return path; } catch { /* generate below */ }
   await mkdir(thumbnailDir, { recursive: true, mode: 0o700 });
@@ -173,7 +174,7 @@ app.post("/api/auth/login", async (request, reply) => {
   }
   await releaseAttempt();
   reply.setCookie(sessionCookie, token, { httpOnly: true, secure, sameSite: "strict", path: "/", maxAge: sessionMaxAge });
-  return { id: user.id, name: user.name, role: user.role, telegramLinked: user.telegramLinked };
+  return { id: user.id, name: user.name, role: user.role, telegramLinked: user.telegramLinked, confidentialAccess: user.confidentialAccess };
 });
 
 const telegramAuthInput = z.object({ initData: z.string().min(1).max(8192) }).strict();
@@ -206,7 +207,7 @@ app.post("/api/auth/telegram", async (request, reply) => {
   const token = randomBytes(32).toString("hex");
   const currentToken = request.cookies[sessionCookie];
   const result = await db.transaction(async (tx) => {
-    const [matched] = await tx.select({ id: users.id, name: users.name, role: users.role, active: users.active }).from(telegramLinks).innerJoin(users, eq(users.id, telegramLinks.userId)).where(eq(telegramLinks.telegramUserId, telegramUser.id)).for("share");
+    const [matched] = await tx.select({ id: users.id, name: users.name, role: users.role, active: users.active, confidentialAccess: users.confidentialAccess }).from(telegramLinks).innerJoin(users, eq(users.id, telegramLinks.userId)).where(eq(telegramLinks.telegramUserId, telegramUser.id)).for("share");
     const currentSessionId = validSession(currentToken) ? sessionId(currentToken) : undefined;
     const [existing] = currentSessionId ? await tx.select({ userId: sessions.userId }).from(sessions).where(and(eq(sessions.id, currentSessionId), sessionAlive)).for("update") : [];
     if (!matched?.active) {
@@ -223,7 +224,7 @@ app.post("/api/auth/telegram", async (request, reply) => {
     return reply.code(403).send({ error: "Telegram не прив’язано до активного користувача GIS." });
   }
   if (!result.reused) reply.setCookie(sessionCookie, token, { httpOnly: true, secure, sameSite: "strict", path: "/", maxAge: sessionMaxAge });
-  return { id: result.user.id, name: result.user.name, role: result.user.role, telegramLinked: true };
+  return { id: result.user.id, name: result.user.name, role: result.user.role, telegramLinked: true, confidentialAccess: result.user.confidentialAccess };
 });
 
 app.get("/api/auth/me", async (request, reply) => {
@@ -241,11 +242,11 @@ app.post("/api/auth/logout", async (request, reply) => {
 const roles = z.enum(["MANAGER", "PRODUCTION_HEAD", "PRODUCTION_EMPLOYEE"]);
 const uuidParam = z.object({ id: z.string().uuid() });
 const createUser = z.object({ name: z.string().trim().min(1), role: roles, phone: z.string().trim().nullable().optional(), foreman: z.boolean().optional() }).strict();
-const updateUser = createUser.partial().extend({ active: z.boolean().optional(), expectedUpdatedAt: z.iso.datetime({ offset: true }).optional() }).strict();
+const updateUser = createUser.partial().extend({ active: z.boolean().optional(), confidentialAccess: z.boolean().optional(), expectedUpdatedAt: z.iso.datetime({ offset: true }).optional() }).strict();
 
 async function currentUser(token: string | undefined) {
   if (!validSession(token)) return undefined;
-  const [user] = await db.select({ id: users.id, name: users.name, role: users.role, active: users.active, telegramLinked: sql<boolean>`${telegramLinks.userId} is not null` }).from(sessions)
+  const [user] = await db.select({ id: users.id, name: users.name, role: users.role, active: users.active, confidentialAccess: users.confidentialAccess, telegramLinked: sql<boolean>`${telegramLinks.userId} is not null` }).from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id)).leftJoin(telegramLinks, eq(telegramLinks.userId, users.id)).where(and(eq(sessions.id, sessionId(token)), sessionAlive)).limit(1);
   return user?.active ? user : undefined;
 }
@@ -384,7 +385,7 @@ app.get("/api/users", async (request, reply) => {
   if (!actor) return;
   return db.transaction(async (tx) => {
     if (await sessionStillValid(tx, request.cookies[sessionCookie], actor) !== "ok") throw new SessionExpired();
-    return tx.select({ id: users.id, name: users.name, role: users.role, phone: users.phone, active: users.active, foreman: users.foreman, keyCode: users.keyCode, createdAt: users.createdAt, updatedAt: users.updatedAt, telegramLinked: sql<boolean>`${telegramLinks.userId} is not null`, telegramUsername: telegramLinks.username, telegramDeliveryError: sql<boolean>`exists (select 1 from ${telegramDeliveries} inner join ${notifications} on ${notifications.id} = ${telegramDeliveries.notificationId} where ${notifications.userId} = ${users.id} and ${telegramDeliveries.failedAt} is not null)` }).from(users).leftJoin(telegramLinks, eq(telegramLinks.userId, users.id));
+    return tx.select({ id: users.id, name: users.name, role: users.role, phone: users.phone, active: users.active, foreman: users.foreman, confidentialAccess: users.confidentialAccess, keyCode: users.keyCode, createdAt: users.createdAt, updatedAt: users.updatedAt, telegramLinked: sql<boolean>`${telegramLinks.userId} is not null`, telegramUsername: telegramLinks.username, telegramDeliveryError: sql<boolean>`exists (select 1 from ${telegramDeliveries} inner join ${notifications} on ${notifications.id} = ${telegramDeliveries.notificationId} where ${notifications.userId} = ${users.id} and ${telegramDeliveries.failedAt} is not null)` }).from(users).leftJoin(telegramLinks, eq(telegramLinks.userId, users.id));
   });
 });
 
@@ -459,8 +460,8 @@ app.patch("/api/users/:id", async (request, reply) => {
     if (nextForeman && nextRole !== "PRODUCTION_EMPLOYEE") return reply.code(400).send({ error: "Бригадиром може бути лише працівник виробництва." });
     const next = { ...changes, ...(changes.phone !== undefined ? { phone: changes.phone || null } : {}), foreman: nextForeman };
     const [updated] = await tx.update(users).set({ ...next, updatedAt: sql`greatest(clock_timestamp(), ${users.updatedAt} + interval '1 millisecond')` }).where(eq(users.id, old.id)).returning();
-    for (const field of ["name", "role", "phone", "active", "foreman"] as const) {
-      if (old[field] !== updated[field]) await tx.insert(audit).values({ actorId: actor.id, entityType: "user", entityId: old.id, action: "UPDATE", field, oldValue: String(old[field] ?? ""), newValue: String(updated[field] ?? "") });
+    for (const field of ["name", "role", "phone", "active", "foreman", "confidentialAccess"] as const) {
+      if (old[field] !== updated[field]) await tx.insert(audit).values({ actorId: actor.id, entityType: "user", entityId: old.id, action: field === "confidentialAccess" ? updated.confidentialAccess ? "CONFIDENTIAL_ACCESS_GRANT" : "CONFIDENTIAL_ACCESS_REVOKE" : "UPDATE", field, oldValue: String(old[field] ?? ""), newValue: String(updated[field] ?? "") });
     }
     if (old.active && !updated.active) {
       await tx.delete(sessions).where(eq(sessions.userId, old.id));
@@ -650,17 +651,25 @@ async function purgeArchivedProjects(tx: Transaction, projectIds?: string[]) {
     .where(and(isNotNull(projects.archivedAt), projectIds ? inArray(projects.id, projectIds) : undefined)).for("update");
   const ids = archived.map((project) => project.id);
   if (!ids.length) return { projectIds: [], attachmentIds: [] };
-  const files = await tx.select({ id: attachments.id, storageKey: attachments.storageKey }).from(attachments).where(inArray(attachments.projectId, ids));
-  if (files.length) await tx.insert(storageDeletionJobs).values(files.map((file) => ({ storageKey: file.storageKey }))).onConflictDoNothing();
+  const [files, privateFiles] = await Promise.all([
+    tx.select({ id: attachments.id, storageKey: attachments.storageKey }).from(attachments).where(inArray(attachments.projectId, ids)),
+    tx.select({ id: confidentialAttachments.id, storageKey: confidentialAttachments.storageKey }).from(confidentialAttachments).where(inArray(confidentialAttachments.projectId, ids)),
+  ]);
+  const storedFiles = [...files, ...privateFiles];
+  if (storedFiles.length) await tx.insert(storageDeletionJobs).values(storedFiles.map((file) => ({ storageKey: file.storageKey }))).onConflictDoNothing();
   await tx.delete(notifications).where(inArray(notifications.projectId, ids));
   await tx.delete(notificationBatches).where(inArray(notificationBatches.projectId, ids));
   await tx.delete(assignments).where(inArray(assignments.projectId, ids));
   await tx.delete(projectVehicles).where(inArray(projectVehicles.projectId, ids));
   if (files.length) await tx.delete(audit).where(and(eq(audit.entityType, "attachment"), inArray(audit.entityId, files.map((file) => file.id))));
+  if (privateFiles.length) await tx.delete(audit).where(and(eq(audit.entityType, "confidential_attachment"), inArray(audit.entityId, privateFiles.map((file) => file.id))));
+  await tx.delete(audit).where(and(eq(audit.entityType, "project_confidential"), inArray(audit.entityId, ids)));
   await tx.delete(audit).where(and(eq(audit.entityType, "project"), inArray(audit.entityId, ids)));
   await tx.delete(attachments).where(inArray(attachments.projectId, ids));
+  await tx.delete(confidentialAttachments).where(inArray(confidentialAttachments.projectId, ids));
+  await tx.delete(projectConfidential).where(inArray(projectConfidential.projectId, ids));
   await tx.delete(projects).where(inArray(projects.id, ids));
-  return { projectIds: ids, attachmentIds: files.map((file) => file.id) };
+  return { projectIds: ids, attachmentIds: storedFiles.map((file) => file.id) };
 }
 
 app.delete("/api/archive/:id", async (request, reply) => {
@@ -831,9 +840,13 @@ app.get("/api/projects/:id", async (request, reply) => {
   if (actor.role === "MANAGER" && row.project.managerId !== actor.id && ((!row.project.plannedStart && !row.project.desiredStart) || row.project.archivedAt)) return reply.code(403).send({ error: "Недостатньо прав." });
   const team = await db.select({ id: users.id, name: users.name, phone: users.phone, responsible: assignments.responsible }).from(assignments).innerJoin(users, eq(assignments.userId, users.id)).where(eq(assignments.projectId, row.project.id));
   if (actor.role === "PRODUCTION_EMPLOYEE" && (row.project.archivedAt || !team.some((person) => person.id === actor.id))) return reply.code(403).send({ error: "Недостатньо прав." });
-  const cars = await db.select({ id: vehicles.id, name: vehicles.name, registration: vehicles.registration }).from(projectVehicles).innerJoin(vehicles, eq(projectVehicles.vehicleId, vehicles.id)).where(eq(projectVehicles.projectId, row.project.id));
-  const [manager] = await db.select({ name: users.name, phone: users.phone }).from(users).where(eq(users.id, row.project.managerId));
-  return { ...row, managerName: manager?.name ?? "", managerPhone: manager?.phone ?? null, team, vehicles: cars };
+  const [cars, [manager], confidentialPermission] = await Promise.all([
+    db.select({ id: vehicles.id, name: vehicles.name, registration: vehicles.registration }).from(projectVehicles).innerJoin(vehicles, eq(projectVehicles.vehicleId, vehicles.id)).where(eq(projectVehicles.projectId, row.project.id)),
+    db.select({ name: users.name, phone: users.phone }).from(users).where(eq(users.id, row.project.managerId)),
+    db.transaction((tx) => confidentialProjectAccess(tx, row.project.id, actor.id)),
+  ]);
+  const confidential = confidentialPermission.canView ? await db.transaction((tx) => confidentialPayload(tx, row.project.id, confidentialPermission.canEdit)) : undefined;
+  return { ...row, managerName: manager?.name ?? "", managerPhone: manager?.phone ?? null, team, vehicles: cars, ...(confidential ? { confidential } : {}) };
 });
 
 app.patch("/api/projects/:id", async (request, reply) => {
@@ -939,6 +952,27 @@ async function attachmentAccess(projectId: string, actor: NonNullable<Awaited<Re
     return Boolean(assignment);
   }
   return false;
+}
+
+async function confidentialProjectAccess(tx: Transaction, projectId: string, actorId: string) {
+  const [[project], [actor], [assignment]] = await Promise.all([
+    tx.select().from(projects).where(eq(projects.id, projectId)).limit(1),
+    tx.select({ id: users.id, role: users.role, active: users.active, confidentialAccess: users.confidentialAccess }).from(users).where(eq(users.id, actorId)).limit(1),
+    tx.select({ id: assignments.id }).from(assignments).where(and(eq(assignments.projectId, projectId), eq(assignments.userId, actorId))).limit(1),
+  ]);
+  if (!project || !actor?.active) return { project, canView: false, canEdit: false };
+  const canViewProject = actor.role === "ADMIN" || actor.role === "PRODUCTION_HEAD"
+    || (actor.role === "MANAGER" && (project.managerId === actor.id || (!project.archivedAt && Boolean(project.plannedStart || project.desiredStart))))
+    || (actor.role === "PRODUCTION_EMPLOYEE" && !project.archivedAt && Boolean(assignment));
+  return { project, ...confidentialAccess(actor, project, canViewProject) };
+}
+
+async function confidentialPayload(tx: Transaction, projectId: string, canEdit: boolean) {
+  const [[data], files] = await Promise.all([
+    tx.select({ cost: projectConfidential.cost, comment: projectConfidential.comment, updatedAt: projectConfidential.updatedAt }).from(projectConfidential).where(eq(projectConfidential.projectId, projectId)),
+    tx.select({ id: confidentialAttachments.id, projectId: confidentialAttachments.projectId, uploaderId: confidentialAttachments.uploaderId, name: confidentialAttachments.name, contentType: confidentialAttachments.contentType, size: confidentialAttachments.size, createdAt: confidentialAttachments.createdAt }).from(confidentialAttachments).where(and(eq(confidentialAttachments.projectId, projectId), isNull(confidentialAttachments.deletedAt))).orderBy(sql`${confidentialAttachments.createdAt} desc`, sql`${confidentialAttachments.id} desc`),
+  ]);
+  return { cost: data?.cost ?? null, comment: data?.comment ?? null, updatedAt: data?.updatedAt ?? null, attachments: files, canEdit };
 }
 
 app.get("/api/projects/:id/attachments", async (request, reply) => {
@@ -1130,6 +1164,142 @@ app.delete("/api/projects/:id/attachments/:attachmentId", async (request, reply)
   if (item === false) return reply.code(403).send({ error: "Можна видалити лише власний файл." });
   void rm(attachmentThumbnailPath(item.id), { force: true });
   void scheduleCleanup();
+  return { ok: true };
+});
+
+const confidentialInput = z.object({
+  cost: z.number().finite().nonnegative().max(999999999999.99).nullable(),
+  comment: z.string().trim().max(10000).nullable(),
+  expectedUpdatedAt: z.iso.datetime({ offset: true }).nullable(),
+}).strict();
+
+app.put("/api/projects/:id/confidential", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const params = uuidParam.safeParse(request.params), input = confidentialInput.safeParse(request.body);
+  if (!params.success || !input.success) return reply.code(400).send({ error: "Некоректні конфіденційні дані." });
+  return db.transaction(async (tx) => {
+    if (await sessionStillValid(tx, request.cookies[sessionCookie], actor) !== "ok") throw new SessionExpired();
+    const permission = await confidentialProjectAccess(tx, params.data.id, actor.id);
+    if (!permission.project) return reply.code(404).send({ error: "Об’єкт не знайдено." });
+    if (!permission.canEdit) return reply.code(403).send({ error: "Недостатньо прав." });
+    const [old] = await tx.select().from(projectConfidential).where(eq(projectConfidential.projectId, params.data.id)).for("update");
+    if (input.data.expectedUpdatedAt && (!old || new Date(input.data.expectedUpdatedAt).getTime() !== old.updatedAt.getTime())) return reply.code(409).send({ error: "Конфіденційні дані змінилися. Оновіть картку." });
+    const cost = input.data.cost === null ? null : input.data.cost.toFixed(2);
+    const comment = input.data.comment || null;
+    const [saved] = old
+      ? await tx.update(projectConfidential).set({ cost, comment, updatedAt: sql`greatest(clock_timestamp(), ${projectConfidential.updatedAt} + interval '1 millisecond')` }).where(eq(projectConfidential.projectId, params.data.id)).returning()
+      : await tx.insert(projectConfidential).values({ projectId: params.data.id, cost, comment }).returning();
+    for (const field of ["cost", "comment"] as const) {
+      if ((old?.[field] ?? null) !== saved[field]) await tx.insert(audit).values({ actorId: actor.id, entityType: "project_confidential", entityId: params.data.id, action: "UPDATE", field });
+    }
+    return confidentialPayload(tx, params.data.id, true);
+  });
+});
+
+app.post("/api/projects/:id/confidential/attachments", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const params = uuidParam.safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ error: "Некоректний ідентифікатор." });
+  const permission = await db.transaction((tx) => confidentialProjectAccess(tx, params.data.id, actor.id));
+  if (!permission.project) return reply.code(404).send({ error: "Об’єкт не знайдено." });
+  if (!permission.canEdit) return reply.code(403).send({ error: "Недостатньо прав." });
+  const projectUploads = uploadingProjects.get(params.data.id) ?? 0;
+  if (projectUploads >= 2 || activeUploads >= 4) return reply.code(429).send({ error: "Одночасно завантажується забагато файлів. Спробуйте пізніше." });
+  uploadingProjects.set(params.data.id, projectUploads + 1); activeUploads += 1;
+  const key = `local/${params.data.id}/${randomUUID()}`, pendingPath = resolve(pendingDir, `${randomUUID()}.part`);
+  let size = 0, reserved = 0;
+  try {
+    const [usage] = await db.select({ total: sql<string>`coalesce(sum(${confidentialAttachments.size}), 0)` }).from(confidentialAttachments).where(and(eq(confidentialAttachments.projectId, params.data.id), isNull(confidentialAttachments.deletedAt)));
+    const remaining = attachmentLimit - Number(usage.total);
+    if (remaining <= 0) throw new AttachmentLimitExceeded();
+    const contentLength = Number(request.headers["content-length"]);
+    reserved = Number.isFinite(contentLength) && contentLength > 0 ? Math.min(remaining, contentLength) : remaining;
+    const disk = await statfs(attachmentDir);
+    if (disk.bavail * disk.bsize < reserved + reservedUploadBytes + 256 * 1024 * 1024) return reply.code(503).send({ error: "Недостатньо вільного місця для завантаження." });
+    reservedUploadBytes += reserved;
+    const file = await request.file();
+    if (!file || !file.filename.trim() || file.filename.length > 255) return reply.code(400).send({ error: "Оберіть файл з назвою до 255 символів." });
+    await mkdir(pendingDir, { recursive: true, mode: 0o700 });
+    const counter = new Transform({ transform(chunk: Buffer, _encoding, callback) { size += chunk.length; callback(size > remaining ? new AttachmentLimitExceeded() : null, chunk); } });
+    await pipeline(file.file, counter, createWriteStream(pendingPath, { flags: "wx", mode: 0o600 }));
+    if (file.file.truncated) throw new AttachmentLimitExceeded();
+    const path = localAttachmentPath(key);
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    const item = await db.transaction(async (tx) => {
+      if (await sessionStillValid(tx, request.cookies[sessionCookie], actor) !== "ok") throw new AttachmentAccessChanged();
+      const refreshedPermission = await confidentialProjectAccess(tx, params.data.id, actor.id);
+      if (!refreshedPermission.canEdit) throw new AttachmentAccessChanged();
+      await tx.insert(projectConfidential).values({ projectId: params.data.id }).onConflictDoNothing();
+      const [currentUsage] = await tx.select({ total: sql<string>`coalesce(sum(${confidentialAttachments.size}), 0)` }).from(confidentialAttachments).where(and(eq(confidentialAttachments.projectId, params.data.id), isNull(confidentialAttachments.deletedAt)));
+      if (Number(currentUsage.total) + size > attachmentLimit) throw new AttachmentLimitExceeded();
+      const [created] = await tx.insert(confidentialAttachments).values({ projectId: params.data.id, uploaderId: actor.id, name: file.filename, storageKey: key, contentType: file.mimetype, size }).returning();
+      await rename(pendingPath, path);
+      await tx.insert(audit).values({ actorId: actor.id, entityType: "confidential_attachment", entityId: created.id, action: "CREATE" });
+      return created;
+    });
+    return reply.code(201).send({ id: item.id, projectId: item.projectId, uploaderId: item.uploaderId, name: item.name, contentType: item.contentType, size: item.size, createdAt: item.createdAt });
+  } catch (error) {
+    await rm(pendingPath, { force: true }).catch(() => undefined);
+    await deleteStoredAttachment(key).catch(() => undefined);
+    if (error instanceof AttachmentAccessChanged) return reply.code(403).send({ error: "Доступ змінився під час завантаження." });
+    if (error instanceof AttachmentLimitExceeded) return reply.code(413).send({ error: "Загальний розмір конфіденційних вкладень не може перевищувати 5 ГБ." });
+    throw error;
+  } finally {
+    await rm(pendingPath, { force: true }).catch(() => undefined);
+    const remainingUploads = (uploadingProjects.get(params.data.id) ?? 1) - 1;
+    if (remainingUploads > 0) uploadingProjects.set(params.data.id, remainingUploads); else uploadingProjects.delete(params.data.id);
+    activeUploads -= 1; reservedUploadBytes -= reserved;
+  }
+});
+
+app.get("/api/projects/:id/confidential/attachments/:attachmentId/thumbnail", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const params = attachmentParams.safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ error: "Некоректний ідентифікатор." });
+  const permission = await db.transaction((tx) => confidentialProjectAccess(tx, params.data.id, actor.id));
+  if (!permission.canView) return reply.code(403).send({ error: "Недостатньо прав." });
+  const [item] = await db.select().from(confidentialAttachments).where(and(eq(confidentialAttachments.id, params.data.attachmentId), eq(confidentialAttachments.projectId, params.data.id), isNull(confidentialAttachments.deletedAt)));
+  if (!item?.contentType.startsWith("image/")) return reply.code(404).send({ error: "Попередній перегляд недоступний." });
+  const path = await ensureAttachmentThumbnail(item), info = await stat(path);
+  return reply.header("Content-Type", "image/webp").header("Content-Length", info.size).header("Cache-Control", "private, max-age=300").send(createReadStream(path));
+});
+
+app.get("/api/projects/:id/confidential/attachments/:attachmentId", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const params = attachmentParams.safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ error: "Некоректний ідентифікатор." });
+  const permission = await db.transaction((tx) => confidentialProjectAccess(tx, params.data.id, actor.id));
+  if (!permission.canView) return reply.code(403).send({ error: "Недостатньо прав." });
+  const [item] = await db.select().from(confidentialAttachments).where(and(eq(confidentialAttachments.id, params.data.attachmentId), eq(confidentialAttachments.projectId, params.data.id), isNull(confidentialAttachments.deletedAt)));
+  if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
+  const safeType = item.contentType.toLowerCase(), contentType = safeType === "application/pdf" || /^(image|video|audio|text)\//.test(safeType) ? safeType : "application/octet-stream";
+  reply.header("Content-Type", contentType).header("X-Content-Type-Options", "nosniff").header("Content-Disposition", `${contentType === "application/octet-stream" ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(item.name)}`).header("Cache-Control", "private, max-age=300");
+  return reply.send(await storedAttachmentStream(item.storageKey));
+});
+
+app.delete("/api/projects/:id/confidential/attachments/:attachmentId", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const params = attachmentParams.safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ error: "Некоректний ідентифікатор." });
+  const item = await db.transaction(async (tx) => {
+    if (await sessionStillValid(tx, request.cookies[sessionCookie], actor) !== "ok") throw new SessionExpired();
+    const permission = await confidentialProjectAccess(tx, params.data.id, actor.id);
+    if (!permission.canEdit) return false;
+    const [found] = await tx.select().from(confidentialAttachments).where(and(eq(confidentialAttachments.id, params.data.attachmentId), eq(confidentialAttachments.projectId, params.data.id), isNull(confidentialAttachments.deletedAt))).for("update");
+    if (!found) return null;
+    await tx.update(confidentialAttachments).set({ deletedAt: new Date() }).where(eq(confidentialAttachments.id, found.id));
+    await tx.insert(storageDeletionJobs).values({ storageKey: found.storageKey }).onConflictDoNothing();
+    await tx.insert(audit).values({ actorId: actor.id, entityType: "confidential_attachment", entityId: found.id, action: "DELETE" });
+    return found;
+  });
+  if (item === false) return reply.code(403).send({ error: "Недостатньо прав." });
+  if (item === null) return reply.code(404).send({ error: "Файл не знайдено." });
+  void rm(attachmentThumbnailPath(item.id), { force: true }); void scheduleCleanup();
   return { ok: true };
 });
 
@@ -1377,6 +1547,9 @@ try {
   await pool.query("select subject_user_id from notifications limit 0");
   await pool.query("select payload from notifications limit 0");
   await pool.query("select storage_deleted_at from attachments limit 0");
+  await pool.query("select confidential_access from users limit 0");
+  await pool.query("select project_id, cost, comment from project_confidential limit 0");
+  await pool.query("select storage_key from confidential_attachments limit 0");
   await pool.query("select count from login_attempts limit 0");
   await pool.query("select telegram_user_id from telegram_links limit 0");
   await pool.query("select notification_id from telegram_attachment_deliveries limit 0");

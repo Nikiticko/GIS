@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, check, date, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, date, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
@@ -7,6 +7,7 @@ const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull(
 export const users = pgTable("users", {
   id: id(), name: text("name").notNull(), role: text("role").notNull(), phone: text("phone"),
   active: boolean("active").notNull().default(true), foreman: boolean("foreman").notNull().default(false),
+  confidentialAccess: boolean("confidential_access").notNull().default(false),
   keyCode: text("key_code").notNull().unique(), createdAt: createdAt(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [check("users_role_check", sql`${t.role} in ('ADMIN', 'MANAGER', 'PRODUCTION_HEAD', 'PRODUCTION_EMPLOYEE')`),
   check("users_code_check", sql`${t.keyCode} ~ '^[0-9]{6}$'`),
@@ -42,6 +43,15 @@ export const attachments = pgTable("attachments", {
   id: id(), projectId: uuid("project_id").notNull().references(() => projects.id), uploaderId: uuid("uploader_id").notNull().references(() => users.id),
   name: text("name").notNull(), storageKey: text("storage_key").notNull().unique(), contentType: text("content_type").notNull(), size: bigint("size", { mode: "number" }).notNull(), createdAt: createdAt(), deletedAt: timestamp("deleted_at", { withTimezone: true }), storageDeletedAt: timestamp("storage_deleted_at", { withTimezone: true }),
 }, (t) => [index("attachments_project_idx").on(t.projectId), index("attachments_active_project_created_idx").on(t.projectId, t.createdAt).where(sql`${t.deletedAt} is null`), index("attachments_cleanup_idx").on(t.id).where(sql`${t.deletedAt} is not null and ${t.storageDeletedAt} is null`)]);
+export const projectConfidential = pgTable("project_confidential", {
+  projectId: uuid("project_id").primaryKey().references(() => projects.id),
+  cost: numeric("cost", { precision: 14, scale: 2 }), comment: text("comment"),
+  createdAt: createdAt(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+export const confidentialAttachments = pgTable("confidential_attachments", {
+  id: id(), projectId: uuid("project_id").notNull().references(() => projectConfidential.projectId), uploaderId: uuid("uploader_id").notNull().references(() => users.id),
+  name: text("name").notNull(), storageKey: text("storage_key").notNull().unique(), contentType: text("content_type").notNull(), size: bigint("size", { mode: "number" }).notNull(), createdAt: createdAt(), deletedAt: timestamp("deleted_at", { withTimezone: true }),
+}, (t) => [index("confidential_attachments_project_idx").on(t.projectId), index("confidential_attachments_active_project_idx").on(t.projectId, t.createdAt).where(sql`${t.deletedAt} is null`)]);
 export const storageDeletionJobs = pgTable("storage_deletion_jobs", {
   storageKey: text("storage_key").primaryKey(), attempts: integer("attempts").notNull().default(0),
   nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(), lastError: text("last_error"), createdAt: createdAt(),

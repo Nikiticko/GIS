@@ -364,6 +364,10 @@ button.attachment-name:focus-visible { outline: 2px solid #ff7a00; outline-offse
 .attachment-rename input { height: 28px; font-size: 11px; }
 .attachments-empty { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 58px; border: 1px dashed #d8e2e9; border-radius: 8px; color: #8b9aa7; font-size: 9px; }
 .attachments-empty svg { width: 15px; height: 15px; }
+.confidential-section { display: flex; flex-direction: column; gap: 12px; }
+.confidential-divider { display: flex; align-items: center; gap: 10px; color: #64798b; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
+.confidential-divider::before, .confidential-divider::after { content: ""; height: 1px; flex: 1; background: #d8e2e9; }
+.confidential-divider span { flex: none; }
 .pending-files { display: flex; align-items: flex-start; flex-direction: column; gap: 7px; padding: 9px; border: 1px dashed #d8e2e9; border-radius: 8px; background: #fbfcfd; }
 .pending-files > span { color: #8b9aa7; font-size: 9px; }
 .pending-files-list { width: 100%; }

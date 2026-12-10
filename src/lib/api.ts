@@ -1,6 +1,6 @@
 export type Role = "ADMIN" | "MANAGER" | "PRODUCTION_HEAD" | "PRODUCTION_EMPLOYEE";
 export type Status = "NEW" | "PLANNED" | "IN_PROGRESS" | "COMPLETED";
-export interface CurrentUser { id: string; name: string; role: Role; telegramLinked: boolean }
+export interface CurrentUser { id: string; name: string; role: Role; telegramLinked: boolean; confidentialAccess: boolean }
 export interface User extends CurrentUser { phone: string | null; active: boolean; foreman: boolean; keyCode: string; updatedAt: string; telegramUsername: string | null; telegramDeliveryError: boolean }
 export interface Employee { id: string; name: string; phone: string | null; active: boolean; foreman: boolean }
 export interface WorkType { id: string; name: string; active: boolean }
@@ -17,8 +17,10 @@ export interface ProjectDetail extends ProjectRow {
   managerPhone: string | null;
   team: { id: string; name: string; phone: string | null; responsible: boolean }[];
   vehicles: Pick<Vehicle, "id" | "name" | "registration">[];
+  confidential?: ConfidentialInformation;
 }
 export interface Attachment { id: string; projectId: string; uploaderId: string; name: string; contentType: string; size: number; createdAt: string }
+export interface ConfidentialInformation { cost: string | null; comment: string | null; updatedAt: string | null; attachments: Attachment[]; canEdit: boolean }
 export interface Notification { id: string; type: string; projectId: string | null; projectName: string | null; canOpen: boolean; createdAt: string; readAt: string | null; payload: { projectName: string; manager?: string; address?: string | null; locationUrl?: string | null; start?: string | null; end?: string | null; workType?: string; volume?: string | null; information?: string | null; responsible?: string | null; team?: string[]; vehicles?: string[]; changes?: { field: string; before: string | null; after: string | null }[] } | null }
 export interface AuditEntry { id: string; actorId: string; entityType: string; entityId: string; action: string; field: string | null; oldValue: string | null; newValue: string | null; createdAt: string }
 export interface Conflict { resourceId: string; resourceName: string; projectId: string; projectName: string; overlapStart: string; overlapEnd: string }
@@ -48,12 +50,12 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
 
-function uploadAttachment(id: string, file: File, onProgress?: (progress: number) => void) {
+function uploadFile(path: string, file: File, onProgress?: (progress: number) => void) {
   return new Promise<Attachment>((resolve, reject) => {
     const form = new FormData();
     form.append("file", file);
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", `/api/projects/${id}/attachments`);
+    xhr.open("POST", `/api${path}`);
     xhr.responseType = "json";
     xhr.upload.addEventListener("progress", (event) => {
       if (event.lengthComputable) onProgress?.(Math.min(1, event.loaded / event.total));
@@ -102,10 +104,14 @@ export const api = {
   savePlan: (id: string, plan: Plan) => request<{ ok: boolean; conflicts: Conflicts }>(`/projects/${id}/planning`, json("PUT", plan)),
   availability: (id: string, start: string, end: string) => request<Availability>(`/projects/${id}/availability?${new URLSearchParams({ start, end })}`),
   attachments: (id: string) => request<Attachment[]>(`/projects/${id}/attachments`),
-  upload: uploadAttachment,
+  upload: (id: string, file: File, onProgress?: (progress: number) => void) => uploadFile(`/projects/${id}/attachments`, file, onProgress),
   attachmentUrl: (id: string, fileId: string) => `/api/projects/${id}/attachments/${fileId}`,
   updateAttachment: (id: string, fileId: string, name: string, expectedName: string) => request<Attachment>(`/projects/${id}/attachments/${fileId}`, json("PATCH", { name, expectedName })),
   deleteAttachment: (id: string, fileId: string) => request<{ ok: boolean }>(`/projects/${id}/attachments/${fileId}`, { method: "DELETE" }),
+  saveConfidential: (id: string, values: { cost: number | null; comment: string | null; expectedUpdatedAt: string | null }) => request<ConfidentialInformation>(`/projects/${id}/confidential`, json("PUT", values)),
+  uploadConfidential: (id: string, file: File, onProgress?: (progress: number) => void) => uploadFile(`/projects/${id}/confidential/attachments`, file, onProgress),
+  confidentialAttachmentUrl: (id: string, fileId: string) => `/api/projects/${id}/confidential/attachments/${fileId}`,
+  deleteConfidentialAttachment: (id: string, fileId: string) => request<{ ok: boolean }>(`/projects/${id}/confidential/attachments/${fileId}`, { method: "DELETE" }),
   audit: () => request<AuditEntry[]>("/audit"),
   notifications: () => request<Notification[]>("/notifications"),
   markRead: (id: string) => request<{ id: string }>(`/notifications/${id}/read`, { method: "POST" }),
