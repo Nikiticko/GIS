@@ -22,8 +22,8 @@ export function ProjectConfidential({ projectId, information, busy, attachmentUr
   return <section className="confidential-section">
     <div className="confidential-divider"><span>Конфіденційна інформація</span></div>
     <div className="form-stack">
-      <label>Вартість робіт (грн)<Input type="number" min="0" max="999999999999.99" step="0.01" value={cost} readOnly={!information.canEdit} disabled={busy} onChange={(event) => setCost(event.target.value)} /></label>
-      <label>Коментар<Textarea value={comment} maxLength={10000} readOnly={!information.canEdit} disabled={busy} onChange={(event) => setComment(event.target.value)} /></label>
+      <label>Вартість робіт (грн)<Input type="number" min="0" max="999999999999.99" step="0.01" value={cost} placeholder="Не вказано" readOnly={!information.canEdit} disabled={busy} onChange={(event) => setCost(event.target.value)} /></label>
+      <label>Коментар<Textarea value={comment} maxLength={10000} placeholder="Не вказано" readOnly={!information.canEdit} disabled={busy} onChange={(event) => setComment(event.target.value)} /></label>
     </div>
     <ProjectAttachments attachments={information.attachments} projectId={projectId} title="Вкладення" emptyText="Конфіденційних файлів немає." canAdd={information.canEdit} canDelete={() => information.canEdit} canRename={false} busy={busy} attachmentUrl={attachmentUrl} onUpload={async () => undefined} onRename={async () => undefined} onDelete={onDelete} pendingFiles={information.canEdit ? files : undefined} onPendingFilesChange={information.canEdit ? setFiles : undefined} />
     {information.canEdit && <Button type="button" variant="outline" disabled={busy || invalidCost || (!fieldsChanged && !files.length)} onClick={() => void onSave(fieldsChanged ? { cost: costValue, comment: comment.trim() || null, expectedUpdatedAt: information.updatedAt } : null, files)}>Зберегти конфіденційні дані</Button>}
