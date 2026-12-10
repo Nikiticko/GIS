@@ -338,6 +338,8 @@ button:disabled { cursor: not-allowed; }
 .date-calendar-grid button:hover { background: #edf4f8; }
 .date-calendar-grid button:disabled { color: #d4dbe0; background: transparent; cursor: not-allowed; }
 .date-calendar-grid button.outside-month { color: #b8c1c9; }
+.date-calendar-grid button.is-in-range { color: #1e6548; background: #e5f5ec; }
+.date-calendar-grid button.is-range-edge { color: #087746; background: #d4f0e0; box-shadow: inset 0 0 0 2px #35a96e; font-weight: 700; }
 .date-calendar-grid button.is-today { box-shadow: inset 0 0 0 1px #ff8a27; }
 .date-calendar-grid button.is-selected { color: #fff; background: #ff7a00; box-shadow: none; font-weight: 700; }
 .date-calendar-grid button:focus-visible, .date-calendar-footer button:focus-visible, .date-calendar-close:focus-visible, .date-calendar-navigation button:focus-visible { outline: 2px solid #8caac7; outline-offset: 2px; }

@@ -67,7 +67,7 @@ export function CreateProjectDialog({ open, onOpenChange, onSave }: {
     <form className="form-stack" onSubmit={submit}>
       <Field label="Назва об’єкта"><Input value={values.name} onChange={(event) => setValues({ ...values, name: event.target.value })} placeholder="Наприклад, БЦ Центральний" /></Field>
       <div className="form-row"><Field label="Місто"><Input value={values.city} onChange={(event) => setValues({ ...values, city: event.target.value })} placeholder="Київ" /></Field><Field label="Адреса / місце розташування"><Input value={values.location} onChange={(event) => setValues({ ...values, location: event.target.value })} placeholder="вул. Прикладна, 10" /></Field></div>
-      <div className="planning-dates"><Field label="Бажаний початок"><DateInput value={values.startDate} onValueChange={(value) => setValues({ ...values, startDate: value })} required /></Field><span className="date-arrow">—</span><Field label="Бажане завершення"><DateInput value={values.endDate} onValueChange={(value) => setValues({ ...values, endDate: value })} required /></Field></div>
+      <div className="planning-dates"><Field label="Бажаний початок"><DateInput value={values.startDate} rangeStart={values.startDate} rangeEnd={values.endDate} onValueChange={(value) => setValues({ ...values, startDate: value })} required /></Field><span className="date-arrow">—</span><Field label="Бажане завершення"><DateInput value={values.endDate} rangeStart={values.startDate} rangeEnd={values.endDate} onValueChange={(value) => setValues({ ...values, endDate: value })} required /></Field></div>
       <Field label="Тип робіт"><select className="form-select" value={selectedWorkType} onChange={(event) => { setWorkTypeChoice(event.target.value); setValues({ ...values, workType: standardWorkTypes.includes(event.target.value) ? event.target.value : "", volume: "" }); }} required>
         <option value="" disabled>Оберіть тип робіт</option>
         {standardWorkTypes.map((type) => <option key={type} value={type}>{type}</option>)}
@@ -193,7 +193,7 @@ export function PlanProjectDialog({ project, data, onOpenChange, onSave }: {
     {project && <>
       <DialogHeader><p className="eyebrow">ПЛАНУВАННЯ ОБ’ЄКТА</p><DialogTitle>{project.name}</DialogTitle><DialogDescription><MapPin size={13} />{project.city} · {project.location}</DialogDescription></DialogHeader>
       <form className="form-stack" onSubmit={submit}>
-        <div className="planning-dates"><Field label="Початок робіт"><DateInput value={startDate} onValueChange={setStartDate} /></Field><span className="date-arrow">—</span><Field label="Планове завершення"><DateInput value={endDate} onValueChange={setEndDate} /></Field></div>
+        <div className="planning-dates"><Field label="Початок робіт"><DateInput value={startDate} rangeStart={startDate} rangeEnd={endDate} onValueChange={setStartDate} /></Field><span className="date-arrow">—</span><Field label="Планове завершення"><DateInput value={endDate} rangeStart={startDate} rangeEnd={endDate} onValueChange={setEndDate} /></Field></div>
         <Field label="Автомобіль для команди"><select className="form-select" value={vehicleId} onChange={(event) => setVehicleId(event.target.value as VehicleId | "")} required>
           <option value="" disabled>Оберіть автомобіль</option>{vehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.name}</option>)}
         </select></Field>

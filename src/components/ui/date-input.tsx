@@ -4,7 +4,9 @@ import { CalendarDays, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { formatDate, maskDate, parseDate } from "@/lib/date";
 import { Input } from "@/components/ui/input";
 
-type DateInputProps = Omit<ComponentProps<typeof Input>, "type" | "value" | "onChange" | "min" | "max"> & { value: string; min?: string; max?: string; onValueChange: (value: string) => void };
+type DateInputProps = Omit<ComponentProps<typeof Input>, "type" | "value" | "onChange" | "min" | "max"> & {
+  value: string; min?: string; max?: string; rangeStart?: string; rangeEnd?: string; onValueChange: (value: string) => void;
+};
 
 const monthNames = ["Січень", "Лютий", "Березень", "Квітень", "Травень", "Червень", "Липень", "Серпень", "Вересень", "Жовтень", "Листопад", "Грудень"];
 const weekDays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"];
@@ -28,8 +30,8 @@ function getMonthDays(month: Date) {
   return Array.from({ length: 42 }, (_, index) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + index));
 }
 
-function DateCalendar({ value, min, max, onSelect, onClose }: { value: string; min?: string; max?: string; onSelect: (value: string) => void; onClose: () => void }) {
-  const selected = fromIso(value);
+function DateCalendar({ value, min, max, rangeStart, rangeEnd, onSelect, onClose }: { value: string; min?: string; max?: string; rangeStart?: string; rangeEnd?: string; onSelect: (value: string) => void; onClose: () => void }) {
+  const selected = fromIso(value || rangeStart || rangeEnd || "");
   const today = new Date();
   const [month, setMonth] = useState(() => selected ?? today);
   const initialButton = useRef<HTMLButtonElement>(null);
@@ -63,11 +65,13 @@ function DateCalendar({ value, min, max, onSelect, onClose }: { value: string; m
           const isSelected = iso === value;
           const isToday = iso === todayIso;
           const isDisabled = Boolean((min && iso < min) || (max && iso > max));
+          const isRangeEdge = !isSelected && (iso === rangeStart || iso === rangeEnd);
+          const isInRange = Boolean(rangeStart && rangeEnd && iso > rangeStart && iso < rangeEnd);
           return <button
             ref={isSelected || (!value && isToday) ? initialButton : undefined}
             type="button"
             key={iso}
-            className={`${date.getMonth() === month.getMonth() ? "" : "outside-month"}${isToday ? " is-today" : ""}${isSelected ? " is-selected" : ""}`}
+            className={`${date.getMonth() === month.getMonth() ? "" : "outside-month"}${isToday ? " is-today" : ""}${isInRange ? " is-in-range" : ""}${isRangeEdge ? " is-range-edge" : ""}${isSelected ? " is-selected" : ""}`}
             aria-label={formatDate(iso)}
             aria-current={isToday ? "date" : undefined}
             aria-pressed={isSelected}
@@ -82,7 +86,7 @@ function DateCalendar({ value, min, max, onSelect, onClose }: { value: string; m
   );
 }
 
-export function DateInput({ value, onValueChange, min, max, ...props }: DateInputProps) {
+export function DateInput({ value, onValueChange, min, max, rangeStart, rangeEnd, ...props }: DateInputProps) {
   const [display, setDisplay] = useState(() => value ? formatDate(value, "") : "");
   const [open, setOpen] = useState(false);
 
@@ -102,6 +106,6 @@ export function DateInput({ value, onValueChange, min, max, ...props }: DateInpu
       onValueChange(parsed && (!min || parsed >= min) && (!max || parsed <= max) ? parsed : "");
     }} />
     <button className="date-picker-button" type="button" disabled={props.disabled} aria-label="Вибрати дату в календарі" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}><CalendarDays /></button>
-    {open && <DateCalendar value={value} min={min} max={max} onSelect={select} onClose={() => setOpen(false)} />}
+    {open && <DateCalendar value={value} min={min} max={max} rangeStart={rangeStart} rangeEnd={rangeEnd} onSelect={select} onClose={() => setOpen(false)} />}
   </div>;
 }
