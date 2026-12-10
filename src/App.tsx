@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react
 import { Archive, Bell, CalendarDays, Car, CheckCircle2, ClipboardList, LogOut, Plus, Send, Settings, Shield, Users } from "lucide-react";
 import { api, ApiError, type Attachment, type AuditEntry, type CurrentUser, type Employee, type Notification, type ProjectDetail, type ProjectRow, type ProjectValues, type ScheduleRow, type User, type Vehicle, type WorkType } from "@/lib/api";
 import { LoginView } from "@/components/LoginView";
-import { ProductionProjectForm } from "@/components/ProductionProjectForm";
+import { ProductionProjectForm, type ConfidentialDraft } from "@/components/ProductionProjectForm";
 import { ProductionPlanForm } from "@/components/ProductionPlanForm";
 import { ProductionAudit, ProductionDirectories, ProductionUsers } from "@/components/ProductionAdmin";
 import { Button } from "@/components/ui/button";
@@ -217,9 +217,11 @@ export default function App() {
   function reportFailedUploads(failed: string[]) {
     if (failed.length) setConnectionError(`Об’єкт збережено, але не вдалося завантажити файли: ${failed.join(", ")}. Додайте їх у картці об’єкта.`);
   }
-  async function saveProject(values: ProjectValues, files: File[]) {
+  async function saveProject(values: ProjectValues, files: File[], confidential?: ConfidentialDraft) {
     if (!user) return;
     let failed: string[] = [];
+    let confidentialFailed: string[] = [];
+    let confidentialValuesFailed = false;
     if (modal === "edit" && detail) {
       const changes: Partial<ProjectValues> = {};
       for (const key of Object.keys(values) as (keyof ProjectValues)[]) {
@@ -229,10 +231,16 @@ export default function App() {
     } else {
       const project = await api.createProject(values);
       failed = await uploadFiles(project.id, files);
+      if (confidential && (confidential.cost !== null || confidential.comment !== null)) {
+        try { await api.saveConfidential(project.id, { cost: confidential.cost, comment: confidential.comment, expectedUpdatedAt: null }); }
+        catch { confidentialValuesFailed = true; }
+      }
+      if (confidential?.files.length) confidentialFailed = await uploadFiles(project.id, confidential.files, api.uploadConfidential);
     }
     setModal(null); setDetail(null);
     await refreshAfterWrite("Зміни збережено.", () => refreshProjects(user));
     reportFailedUploads(failed);
+    if (confidentialValuesFailed || confidentialFailed.length) setConnectionError(`Об’єкт створено, але не вдалося зберегти частину конфіденційних даних${confidentialFailed.length ? `: ${confidentialFailed.join(", ")}` : ""}. Додайте їх у картці об’єкта.`);
   }
   async function refreshDetail(id: string) { const [project, files] = await Promise.all([api.project(id), api.attachments(id)]); setDetail(project); setAttachments(files); }
   async function logout() { await perform(async () => { await api.logout(); reset(); }); }
@@ -280,7 +288,7 @@ export default function App() {
     </div>
     <Dialog open={modal !== null} onOpenChange={(open) => { if (!open && !uploading) setModal(null); }}><DialogContent className="modal-content production-modal">
       {connectionError && <p className="form-error" role="alert">{connectionError}</p>}
-      {modal === "create" && <><DialogHeader><DialogTitle>Новий об’єкт</DialogTitle><DialogDescription>Об’єкт одразу стане доступним керівнику виробництва.</DialogDescription></DialogHeader><ProductionProjectForm initialDates={createDates} workTypes={data.workTypes} managers={data.users} isAdmin={admin} onSave={saveProject} onCancel={() => setModal(null)} /></>}
+      {modal === "create" && <><DialogHeader><DialogTitle>Новий об’єкт</DialogTitle><DialogDescription>Об’єкт одразу стане доступним керівнику виробництва.</DialogDescription></DialogHeader><ProductionProjectForm initialDates={createDates} workTypes={data.workTypes} managers={data.users} isAdmin={admin} isManager={manager} onSave={saveProject} onCancel={() => setModal(null)} /></>}
       {modal === "edit" && detail && <><DialogHeader><DialogTitle>Редагування об’єкта</DialogTitle><DialogDescription>{detail.project.name}</DialogDescription></DialogHeader><ProductionProjectForm key={detail.project.id} initial={detail.project} isManager={manager} isAdmin={admin} workTypes={data.workTypes} managers={data.users} onSave={saveProject} onCancel={() => setModal("detail")} /></>}
       {modal === "plan" && detail && <><DialogHeader><DialogTitle>Планування об’єкта</DialogTitle><DialogDescription>{detail.project.name}</DialogDescription></DialogHeader><ProductionPlanForm key={detail.project.id} detail={detail} employees={data.employees} vehicles={data.vehicles} onSaved={async (files) => { const failed = await uploadFiles(detail.project.id, files); setModal(null); await refreshAfterWrite("План збережено.", () => refreshProjects(user)); reportFailedUploads(failed); }} onCancel={() => setModal("detail")} /></>}
       {modal === "detail" && detail && <><DialogHeader><DialogTitle>{detail.project.name}</DialogTitle><DialogDescription>{statuses[detail.status]}</DialogDescription></DialogHeader><div className="form-stack">

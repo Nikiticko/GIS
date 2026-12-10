@@ -8,28 +8,34 @@ import { DateInput } from "@/components/ui/date-input";
 import { FileSelection } from "@/components/FileSelection";
 
 type Values = { name: string; managerId: string; workTypeId: string; address: string; locationUrl: string; volume: string; information: string; desiredStart: string; desiredEnd: string };
+export type ConfidentialDraft = { cost: number | null; comment: string | null; files: File[] };
 const empty: Values = { name: "", managerId: "", workTypeId: "", address: "", locationUrl: "", volume: "", information: "", desiredStart: "", desiredEnd: "" };
 const isMapLink = (value: string) => /^https?:\/\//i.test(value.trim());
 
 export function ProductionProjectForm({ workTypes, managers, isAdmin, initial, initialDates, isManager, onSave, onCancel }: {
   workTypes: WorkType[]; managers: User[]; isAdmin: boolean; initial?: Project; isManager?: boolean;
   initialDates?: { desiredStart: string; desiredEnd: string };
-  onSave: (values: ProjectValues, files: File[]) => Promise<void>; onCancel: () => void;
+  onSave: (values: ProjectValues, files: File[], confidential?: ConfidentialDraft) => Promise<void>; onCancel: () => void;
 }) {
   const [values, setValues] = useState<Values>(() => initial ? { name: initial.name, managerId: initial.managerId, workTypeId: initial.workTypeId, address: initial.address, locationUrl: isMapLink(initial.locationUrl ?? "") ? initial.locationUrl! : "", volume: initial.volume ?? "", information: initial.information ?? "", desiredStart: initial.desiredStart ?? "", desiredEnd: initial.desiredEnd ?? "" } : { ...empty, ...initialDates });
   const restricted = Boolean(initial?.plannedStart && isManager);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
+  const [confidentialCost, setConfidentialCost] = useState("");
+  const [confidentialComment, setConfidentialComment] = useState("");
+  const [confidentialFiles, setConfidentialFiles] = useState<File[]>([]);
   const change = (key: keyof Values, value: string) => setValues((current) => ({ ...current, [key]: value }));
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!values.address.trim()) { setError("Вкажіть адресу об’єкта."); return; }
     if ((!initial || initial.desiredStart || initial.desiredEnd) && (!values.desiredStart || !values.desiredEnd)) { setError("Вкажіть обидві бажані дати."); return; }
     if (Boolean(values.desiredStart) !== Boolean(values.desiredEnd) || (values.desiredStart && values.desiredEnd < values.desiredStart)) { setError("Вкажіть обидві бажані дати в правильному порядку."); return; }
+    const confidentialCostValue = confidentialCost.trim() ? Number(confidentialCost) : null;
+    if (confidentialCostValue !== null && (!Number.isFinite(confidentialCostValue) || confidentialCostValue < 0 || confidentialCostValue > 999999999999.99)) { setError("Вкажіть коректну вартість робіт."); return; }
     setSaving(true); setError("");
     try {
-      await onSave({ name: values.name.trim(), workTypeId: values.workTypeId, ...(isAdmin ? { managerId: values.managerId } : {}), address: values.address.trim(), locationUrl: values.locationUrl.trim() || null, volume: values.volume.trim() || null, information: values.information.trim() || null, desiredStart: values.desiredStart || null, desiredEnd: values.desiredEnd || null }, files);
+      await onSave({ name: values.name.trim(), workTypeId: values.workTypeId, ...(isAdmin ? { managerId: values.managerId } : {}), address: values.address.trim(), locationUrl: values.locationUrl.trim() || null, volume: values.volume.trim() || null, information: values.information.trim() || null, desiredStart: values.desiredStart || null, desiredEnd: values.desiredEnd || null }, files, !initial && isManager ? { cost: confidentialCostValue, comment: confidentialComment.trim() || null, files: confidentialFiles } : undefined);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не вдалося зберегти об’єкт.");
     } finally { setSaving(false); }
@@ -44,6 +50,7 @@ export function ProductionProjectForm({ workTypes, managers, isAdmin, initial, i
     <div className="planning-dates"><div className="field"><Label htmlFor="desired-start">Бажаний початок</Label><DateInput id="desired-start" required={!initial || Boolean(initial.desiredStart)} disabled={restricted} value={values.desiredStart} onValueChange={(value) => change("desiredStart", value)} /></div><span className="date-arrow">—</span><div className="field"><Label htmlFor="desired-end">Бажане завершення</Label><DateInput id="desired-end" required={!initial || Boolean(initial.desiredEnd)} disabled={restricted} value={values.desiredEnd} onValueChange={(value) => change("desiredEnd", value)} /></div></div>
     <div className="field"><Label htmlFor="project-info">Коментар (необов’язково)</Label><Textarea id="project-info" value={values.information} onChange={(event) => change("information", event.target.value)} rows={3} /></div>
     {!initial && <div className="field"><Label htmlFor="project-files">Вкладення (необов’язково)</Label><FileSelection id="project-files" files={files} disabled={saving} onChange={setFiles} /></div>}
+    {!initial && isManager && <section className="confidential-section"><div className="confidential-divider"><span>Конфіденційна інформація</span></div><div className="form-stack"><div className="field"><Label htmlFor="project-confidential-cost">Вартість робіт (грн)</Label><Input id="project-confidential-cost" type="number" min="0" max="999999999999.99" step="0.01" value={confidentialCost} placeholder="Не вказано" disabled={saving} onChange={(event) => setConfidentialCost(event.target.value)} /></div><div className="field"><Label htmlFor="project-confidential-comment">Коментар</Label><Textarea id="project-confidential-comment" value={confidentialComment} maxLength={10000} placeholder="Не вказано" disabled={saving} onChange={(event) => setConfidentialComment(event.target.value)} /></div><div className="field"><Label htmlFor="project-confidential-files">Вкладення (необов’язково)</Label><FileSelection id="project-confidential-files" files={confidentialFiles} disabled={saving} onChange={setConfidentialFiles} /></div></div></section>}
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="modal-footer"><Button type="button" variant="outline" onClick={onCancel} disabled={saving}>Скасувати</Button><Button type="submit" className="primary-shadcn" disabled={saving}>{saving ? "Зберігаємо…" : (initial ? "Зберегти зміни" : "Створити об’єкт")}</Button></div>
   </form>;
