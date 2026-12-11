@@ -3,19 +3,19 @@ import { Check, File as FileIcon, FileImage, FileText, Pencil, Trash2, Upload, X
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-export function FileSelection({ id, files, disabled, onChange, showPicker = true }: { id: string; files: File[]; disabled?: boolean; onChange: (files: File[]) => void; showPicker?: boolean }) {
+export function FileSelection({ id, files, fileIds, disabled, onChange, onPreview, showPicker = true }: { id: string; files: File[]; fileIds?: string[]; disabled?: boolean; onChange: (files: File[], fileIds?: string[]) => void; onPreview?: (index: number) => void; showPicker?: boolean }) {
   const input = useRef<HTMLInputElement>(null);
   return <div className="pending-files">
     {showPicker && <><Input ref={input} id={id} className="attachments-input" type="file" multiple disabled={disabled} onChange={(event) => {
       const selected = Array.from(event.target.files ?? []);
       event.target.value = "";
-      if (selected.length) onChange([...files, ...selected]);
+      if (selected.length) onChange([...files, ...selected], fileIds ? [...fileIds, ...selected.map(() => crypto.randomUUID())] : undefined);
     }} /><Button type="button" variant="outline" disabled={disabled} onClick={() => input.current?.click()}><Upload data-icon="inline-start" />Обрати файли</Button></>}
-    {files.length ? <div className="pending-files-list">{files.map((file, index) => <PendingFileTile key={`${file.name}-${file.size}-${file.lastModified}-${index}`} file={file} disabled={disabled} onRename={(name) => onChange(files.map((item, fileIndex) => fileIndex === index ? new File([item], name, { type: item.type, lastModified: item.lastModified }) : item))} onRemove={() => onChange(files.filter((_, fileIndex) => fileIndex !== index))} />)}</div> : showPicker ? <span>Файли не вибрано</span> : null}
+    {files.length ? <div className="pending-files-list">{files.map((file, index) => <PendingFileTile key={fileIds?.[index] ?? `${file.name}-${file.size}-${file.lastModified}-${index}`} file={file} disabled={disabled} onPreview={onPreview ? () => onPreview(index) : undefined} onRename={(name) => onChange(files.map((item, fileIndex) => fileIndex === index ? new File([item], name, { type: item.type, lastModified: item.lastModified }) : item), fileIds)} onRemove={() => onChange(files.filter((_, fileIndex) => fileIndex !== index), fileIds?.filter((_, fileIndex) => fileIndex !== index))} />)}</div> : showPicker ? <span>Файли не вибрано</span> : null}
   </div>;
 }
 
-function PendingFileTile({ file, disabled, onRename, onRemove }: { file: File; disabled?: boolean; onRename: (name: string) => void; onRemove: () => void }) {
+function PendingFileTile({ file, disabled, onPreview, onRename, onRemove }: { file: File; disabled?: boolean; onPreview?: () => void; onRename: (name: string) => void; onRemove: () => void }) {
   const previewUrl = useMemo(() => URL.createObjectURL(file), [file]);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(file.name);
@@ -27,7 +27,7 @@ function PendingFileTile({ file, disabled, onRename, onRemove }: { file: File; d
     onRename(next); setEditing(false);
   };
   return <article className="attachment-item pending-attachment-item">
-    <a className="attachment-preview" href={previewUrl} target="_blank" rel="noreferrer" aria-label={`Переглянути ${file.name}`} title="Відкрити попередній перегляд">
+    <a className="attachment-preview" href={previewUrl} target="_blank" rel="noreferrer" aria-label={`Переглянути ${file.name}`} title="Відкрити попередній перегляд" onClick={onPreview ? (event) => { event.preventDefault(); onPreview(); } : undefined}>
       <div className="attachment-media">{file.type.startsWith("image/") ? <img src={previewUrl} alt="" /> : file.type === "application/pdf" ? <iframe src={`${previewUrl}#toolbar=0&navpanes=0`} title={`Попередній перегляд ${file.name}`} tabIndex={-1} /> : <Icon />}</div>
     </a>
     {!editing && <button className="attachment-name" type="button" disabled={disabled} title="Перейменувати" onClick={() => setEditing(true)}>{file.name}</button>}

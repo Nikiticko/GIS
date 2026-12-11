@@ -23,7 +23,11 @@ function screenFromPath(path: string): Screen | null {
   if (normalized === "/") return "schedule";
   return (Object.keys(paths) as Screen[]).find((key) => paths[key] === normalized) ?? null;
 }
-function objectIdFromPath(path: string) { return path.match(/^\/objects\/([0-9a-f-]{36})\/?$/i)?.[1] ?? null; }
+function overlayRouteFromPath(path: string) {
+  const match = path.match(/^\/objects\/([0-9a-f-]{36})(?:\/attachments\/([0-9a-f-]{36}))?\/?$/i);
+  return match ? { objectId: match[1], attachmentId: match[2] ?? null } : null;
+}
+function objectIdFromPath(path: string) { return overlayRouteFromPath(path)?.objectId ?? null; }
 const statuses = { NEW: "Новий", PLANNED: "Запланований", IN_PROGRESS: "У роботі", COMPLETED: "Завершений" };
 const notificationLabels: Record<string, string> = { PROJECT_CREATED: "Створено новий об’єкт", PROJECT_ARCHIVED: "Об’єкт архівовано", PROJECT_CREATED_V2: "Створено новий об’єкт", PROJECT_PLANNED: "Об’єкт заплановано", PROJECT_CHANGED: "Об’єкт змінено", PROJECT_ARCHIVED_V2: "Об’єкт архівовано", EMPLOYEE_ASSIGNED: "Вас призначено на об’єкт", EMPLOYEE_REMOVED: "Призначення скасовано", PROJECT_ARCHIVED_EMPLOYEE: "Об’єкт скасовано та архівовано", PROJECT_ATTACHMENT_ADDED: "Додано нове вкладення" };
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : "Не вдалося виконати дію.";
@@ -39,7 +43,7 @@ export default function App() {
   const [screen, setScreen] = useState<Screen | null>(() => objectIdFromPath(window.location.pathname) ? "schedule" : screenFromPath(window.location.pathname));
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<{ id: string; file: File }[]>([]);
   const [deletedAttachmentIds, setDeletedAttachmentIds] = useState<string[]>([]);
   const [renamedAttachments, setRenamedAttachments] = useState<Record<string, { name: string; expectedName: string }>>({});
   const [confidentialChanges, setConfidentialChanges] = useState<ConfidentialChanges | null>(null);
@@ -50,7 +54,10 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState("");
+  const [activeAttachmentId, setActiveAttachmentId] = useState<string | null>(null);
   const openedProjectFromUrl = useRef<string | null>(null);
+  const openedProjectId = useRef<string | null>(null);
+  const directRoutePrepared = useRef(false);
   const initialLoadStarted = useRef(false);
   const uploadProgressTimer = useRef<number | null>(null);
 
@@ -145,9 +152,11 @@ export default function App() {
   }, [loadSession]);
   useEffect(() => {
     const onPopState = () => {
-      const objectId = objectIdFromPath(window.location.pathname);
-      if (objectId) void openProject(objectId, false);
-      else { setScreen(screenFromPath(window.location.pathname)); setModal(null); setDetail(null); setPendingFiles([]); setDeletedAttachmentIds([]); setRenamedAttachments({}); }
+      const route = overlayRouteFromPath(window.location.pathname);
+      if (route) {
+        if (openedProjectId.current === route.objectId) setActiveAttachmentId(route.attachmentId);
+        else void openProject(route.objectId, false, route.attachmentId);
+      } else { openedProjectId.current = null; setActiveAttachmentId(null); setScreen(screenFromPath(window.location.pathname)); setModal(null); setDetail(null); setPendingFiles([]); setDeletedAttachmentIds([]); setRenamedAttachments({}); }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -174,8 +183,17 @@ export default function App() {
   }, [statusMessage]);
   useEffect(() => {
     if (!user) return;
-    const directObjectId = objectIdFromPath(window.location.pathname);
-    if (directObjectId) { void openProject(directObjectId, false); return; }
+    const directRoute = overlayRouteFromPath(window.location.pathname);
+    if (directRoute) {
+      if (!directRoutePrepared.current && !window.history.state?.objectOverlay) {
+        directRoutePrepared.current = true;
+        window.history.replaceState(null, "", paths.schedule);
+        window.history.pushState({ objectOverlay: true }, "", `/objects/${directRoute.objectId}`);
+        if (directRoute.attachmentId) window.history.pushState({ attachmentOverlay: true }, "", `/objects/${directRoute.objectId}/attachments/${directRoute.attachmentId}`);
+      }
+      void openProject(directRoute.objectId, false, directRoute.attachmentId);
+      return;
+    }
     const params = new URLSearchParams(window.location.search);
     const projectId = params.get("project");
     if (!projectId || openedProjectFromUrl.current === projectId || !/^[0-9a-f-]{36}$/i.test(projectId)) return;
@@ -198,18 +216,46 @@ export default function App() {
       else setConnectionError(`${message} Не вдалося оновити дані на екрані. Оновіть сторінку.`);
     }
   }
-  async function openProject(id: string, updateHistory = true) {
+  async function openProject(id: string, updateHistory = true, attachmentId: string | null = null) {
     await perform(async () => {
       const [project, files] = await Promise.all([api.project(id), api.attachments(id)]);
       if (updateHistory) window.history.pushState({ objectOverlay: true }, "", `/objects/${id}`);
+      openedProjectId.current = id;
       setConfidentialChanges(null); setPendingFiles([]); setDeletedAttachmentIds([]); setRenamedAttachments({}); setDetail(project); setAttachments(files); setModal("detail");
+      if (attachmentId && (files.some((file) => file.id === attachmentId) || project.confidential?.attachments.some((file) => file.id === attachmentId))) setActiveAttachmentId(attachmentId);
+      else {
+        setActiveAttachmentId(null);
+        if (attachmentId) {
+          setConnectionError("Вкладення видалено або воно недоступне.");
+          if (window.history.state?.attachmentOverlay) window.history.back();
+          else window.history.replaceState({ objectOverlay: true }, "", `/objects/${id}`);
+        }
+      }
     });
   }
   function closeProject() {
-    setModal(null); setDetail(null); setConfidentialChanges(null); setPendingFiles([]); setDeletedAttachmentIds([]); setRenamedAttachments({});
+    openedProjectId.current = null; setActiveAttachmentId(null); setModal(null); setDetail(null); setConfidentialChanges(null); setPendingFiles([]); setDeletedAttachmentIds([]); setRenamedAttachments({});
     if (objectIdFromPath(window.location.pathname)) {
       if (window.history.state?.objectOverlay) window.history.back();
       else { window.history.replaceState(null, "", paths.schedule); setScreen("schedule"); }
+    }
+  }
+  function openAttachment(attachmentId: string) {
+    if (!detail) return;
+    window.history.pushState({ attachmentOverlay: true }, "", `/objects/${detail.project.id}/attachments/${attachmentId}`);
+    setActiveAttachmentId(attachmentId);
+  }
+  function replaceAttachment(attachmentId: string) {
+    if (!detail) return;
+    window.history.replaceState({ attachmentOverlay: true }, "", `/objects/${detail.project.id}/attachments/${attachmentId}`);
+    setActiveAttachmentId(attachmentId);
+  }
+  function closeAttachment() {
+    if (!detail) return;
+    if (window.history.state?.attachmentOverlay) window.history.back();
+    else {
+      window.history.replaceState({ objectOverlay: true }, "", `/objects/${detail.project.id}`);
+      setActiveAttachmentId(null);
     }
   }
   async function uploadFiles(projectId: string, files: File[], upload: typeof api.upload = api.upload) {
@@ -259,7 +305,7 @@ export default function App() {
         }
         for (const attachmentId of deletedAttachmentIds) await api.deleteAttachment(detail.project.id, attachmentId);
         for (const attachmentId of confidentialChanges?.deletedAttachmentIds ?? []) await api.deleteConfidentialAttachment(detail.project.id, attachmentId);
-        failed = await uploadFiles(detail.project.id, pendingFiles);
+        failed = await uploadFiles(detail.project.id, pendingFiles.map((item) => item.file));
         if (confidentialChanges?.files.length) confidentialFailed = await uploadFiles(detail.project.id, confidentialChanges.files, api.uploadConfidential);
       } catch (error) {
         if (error instanceof ApiError && (error.status === 404 || (error.status === 403 && (pendingFiles.length || deletedAttachmentIds.length || Object.keys(renamedAttachments).length || confidentialChanges?.values || confidentialChanges?.files.length || confidentialChanges?.deletedAttachmentIds.length)))) {
@@ -342,8 +388,8 @@ export default function App() {
       {modal === "detail" && detail && <><DialogHeader><DialogTitle>{detail.project.name}</DialogTitle><DialogDescription>{statuses[detail.status]}</DialogDescription></DialogHeader><div className="form-stack">
         <ProductionProjectForm key={`${detail.project.id}-${detail.project.updatedAt}`} formId="project-detail-form" showActions={false} initial={detail.project} editable={canEdit} managerName={detail.managerName} workTypeName={detail.workTypeName} isManager={manager} isAdmin={admin} workTypes={data.workTypes} managers={data.users} onSave={saveProject} />
         <div className="production-detail-grid"><div><span>Підтвердження</span><strong>{detail.project.confirmedAt ? "100%" : "Попередньо"}</strong></div><div><span>Телефон менеджера</span><strong>{detail.managerPhone || "Не вказано"}</strong></div><div><span>Планові дати</span><strong>{period(detail.project.plannedStart, detail.project.plannedEnd)}</strong></div><div><span>Бригада</span><strong>{detail.team.length ? detail.team.map((person) => <span className="project-team-contact" key={person.id}>{person.name}{person.responsible ? " (відповідальний)" : ""} · {person.phone || "Телефон не вказано"}</span>) : "Не призначена"}</strong></div><div><span>Автомобілі</span><strong>{detail.vehicles.map((vehicle) => `${vehicle.name} (${vehicle.registration})`).join(", ") || "Не призначені"}</strong></div>{detail.project.archivedAt && <div><span>Архівовано</span><strong>{formatDateTime(detail.project.archivedAt)}</strong></div>}</div>
-        <ProjectAttachments attachments={attachments} projectId={detail.project.id} canAdd={canEdit} canDelete={(file) => canEdit && (admin || file.uploaderId === user.id)} busy={busy || uploading} attachmentUrl={api.attachmentUrl} archiveUrl={api.attachmentsArchiveUrl} onUpload={async () => undefined} onRename={async (file, name) => setRenamedAttachments((current) => { const next = { ...current }; if (name === file.name) delete next[file.id]; else next[file.id] = { name, expectedName: file.name }; return next; })} onDelete={async () => undefined} pendingFiles={canEdit ? pendingFiles : undefined} onPendingFilesChange={canEdit ? setPendingFiles : undefined} pendingDeleteIds={canEdit ? deletedAttachmentIds : undefined} onPendingDeleteChange={canEdit ? setDeletedAttachmentIds : undefined} />
-        {detail.confidential && <ProjectConfidential key={`${detail.project.id}-${detail.confidential.updatedAt ?? "empty"}-${detail.confidential.attachments.map((file) => file.id).join("-")}`} projectId={detail.project.id} information={detail.confidential} busy={busy || uploading} attachmentUrl={api.confidentialAttachmentUrl} archiveUrl={api.confidentialAttachmentsArchiveUrl} onChanges={setConfidentialChanges} />}
+        <ProjectAttachments attachments={attachments} projectId={detail.project.id} canAdd={canEdit} canDelete={(file) => canEdit && (admin || file.uploaderId === user.id)} busy={busy || uploading} attachmentUrl={api.attachmentUrl} archiveUrl={api.attachmentsArchiveUrl} onUpload={async () => undefined} onRename={async (file, name) => setRenamedAttachments((current) => { const next = { ...current }; if (name === file.name) delete next[file.id]; else next[file.id] = { name, expectedName: file.name }; return next; })} onDelete={async () => undefined} pendingFiles={canEdit ? pendingFiles : undefined} onPendingFilesChange={canEdit ? setPendingFiles : undefined} pendingDeleteIds={canEdit ? deletedAttachmentIds : undefined} onPendingDeleteChange={canEdit ? setDeletedAttachmentIds : undefined} activeAttachmentId={activeAttachmentId} onOpenAttachment={openAttachment} onReplaceAttachment={replaceAttachment} onCloseAttachment={closeAttachment} />
+        {detail.confidential && <ProjectConfidential key={`${detail.project.id}-${detail.confidential.updatedAt ?? "empty"}-${detail.confidential.attachments.map((file) => file.id).join("-")}`} projectId={detail.project.id} information={detail.confidential} busy={busy || uploading} attachmentUrl={api.confidentialAttachmentUrl} archiveUrl={api.confidentialAttachmentsArchiveUrl} onChanges={setConfidentialChanges} activeAttachmentId={activeAttachmentId} onOpenAttachment={openAttachment} onReplaceAttachment={replaceAttachment} onCloseAttachment={closeAttachment} />}
         {canEdit && <label><input type="checkbox" checked={Boolean(detail.project.confirmedAt)} disabled={Boolean(detail.project.confirmedAt) || busy} onChange={() => setConfirming(true)} /> Підтвердити об’єкт</label>}
         <div className="production-actions project-detail-actions">{canPlan && !detail.project.archivedAt && <Button variant="outline" onClick={() => setModal("plan")}>Планувати</Button>}{!detail.project.archivedAt && (admin || head || (manager && detail.project.managerId === user.id)) && <Button variant="destructive" disabled={busy} onClick={() => { if (window.confirm("Архівувати об’єкт? Відновлення недоступне.")) void perform(async () => { await api.archiveProject(detail.project.id); setModal(null); await refreshAfterWrite("Об’єкт архівовано.", () => refreshProjects(user, true)); }); }}>Архівувати</Button>}{canPlan && detail.project.plannedStart && <Button variant="outline" disabled={busy} onClick={() => { if (window.confirm("Зняти об’єкт із планування?")) void perform(async () => { await api.removePlan(detail.project.id); await refreshDetail(detail.project.id); await refreshProjects(user); }); }}>Зняти з планування</Button>}{canEdit && <Button className="project-detail-save" type="submit" form="project-detail-form" disabled={busy || uploading || confidentialChanges?.valid === false}>Зберегти</Button>}</div>
       </div></>}
