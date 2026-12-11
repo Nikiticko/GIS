@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { type ProjectValues, type User, type WorkType, type Project } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,13 +12,15 @@ export type ConfidentialDraft = { cost: number | null; comment: string | null; f
 const empty: Values = { name: "", managerId: "", workTypeId: "", address: "", locationUrl: "", volume: "", information: "", desiredStart: "", desiredEnd: "" };
 const isMapLink = (value: string) => /^https?:\/\//i.test(value.trim());
 
-export function ProductionProjectForm({ workTypes, managers, isAdmin, initial, initialDates, isManager, editable = true, managerName, workTypeName, formId, showActions = true, onSave, onCancel }: {
+export function ProductionProjectForm({ workTypes, managers, isAdmin, initial, initialDates, isManager, editable = true, managerName, workTypeName, formId, showActions = true, onSave, onCancel, onDirtyChange }: {
   workTypes: WorkType[]; managers: User[]; isAdmin: boolean; initial?: Project; isManager?: boolean;
   editable?: boolean; managerName?: string; workTypeName?: string; formId?: string; showActions?: boolean;
   initialDates?: { desiredStart: string; desiredEnd: string };
   onSave: (values: ProjectValues, files: File[], confidential?: ConfidentialDraft) => Promise<void>; onCancel?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const [values, setValues] = useState<Values>(() => initial ? { name: initial.name, managerId: initial.managerId, workTypeId: initial.workTypeId, address: initial.address, locationUrl: isMapLink(initial.locationUrl ?? "") ? initial.locationUrl! : "", volume: initial.volume ?? "", information: initial.information ?? "", desiredStart: initial.desiredStart ?? "", desiredEnd: initial.desiredEnd ?? "" } : { ...empty, ...initialDates });
+  const initialValues = initial ? { name: initial.name, managerId: initial.managerId, workTypeId: initial.workTypeId, address: initial.address, locationUrl: isMapLink(initial.locationUrl ?? "") ? initial.locationUrl! : "", volume: initial.volume ?? "", information: initial.information ?? "", desiredStart: initial.desiredStart ?? "", desiredEnd: initial.desiredEnd ?? "" } : { ...empty, ...initialDates };
+  const [values, setValues] = useState<Values>(initialValues);
   const restricted = Boolean(initial?.plannedStart && isManager);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -26,6 +28,9 @@ export function ProductionProjectForm({ workTypes, managers, isAdmin, initial, i
   const [confidentialCost, setConfidentialCost] = useState("");
   const [confidentialComment, setConfidentialComment] = useState("");
   const [confidentialFiles, setConfidentialFiles] = useState<File[]>([]);
+  useEffect(() => {
+    onDirtyChange?.(JSON.stringify(values) !== JSON.stringify(initialValues) || files.length > 0 || confidentialCost !== "" || confidentialComment !== "" || confidentialFiles.length > 0);
+  }, [confidentialComment, confidentialCost, confidentialFiles.length, files.length, onDirtyChange, values]);
   const change = (key: keyof Values, value: string) => setValues((current) => ({ ...current, [key]: value }));
   async function submit(event: FormEvent) {
     event.preventDefault();

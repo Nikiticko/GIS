@@ -5,7 +5,7 @@ import { Label } from "@/components/ui/label";
 import { DateInput } from "@/components/ui/date-input";
 import { formatDate } from "@/lib/date";
 
-export function ProductionPlanForm({ detail, employees, vehicles, onSaved }: { detail: ProjectDetail; employees: Employee[]; vehicles: Vehicle[]; onSaved: () => Promise<void> }) {
+export function ProductionPlanForm({ detail, employees, vehicles, onSaved, onDirtyChange }: { detail: ProjectDetail; employees: Employee[]; vehicles: Vehicle[]; onSaved: () => Promise<void>; onDirtyChange?: (dirty: boolean) => void }) {
   const availableEmployees = [...employees, ...detail.team.filter((person) => !employees.some((employee) => employee.id === person.id)).map((person) => ({ ...person, active: false, foreman: false }))];
   const availableVehicles = [...vehicles, ...detail.vehicles.filter((vehicle) => !vehicles.some((item) => item.id === vehicle.id)).map((vehicle) => ({ ...vehicle, active: false }))];
   const [start, setStart] = useState(detail.project.plannedStart ?? detail.project.desiredStart ?? "");
@@ -18,6 +18,14 @@ export function ProductionPlanForm({ detail, employees, vehicles, onSaved }: { d
   const [conflicts, setConflicts] = useState<Conflicts | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    const initialStart = detail.project.plannedStart ?? detail.project.desiredStart ?? "";
+    const initialEnd = detail.project.plannedEnd ?? detail.project.desiredEnd ?? "";
+    const initialSelected = detail.team.map((person) => person.id);
+    const initialResponsible = detail.team.find((person) => person.responsible)?.id ?? "";
+    const initialCars = detail.vehicles.map((vehicle) => vehicle.id);
+    onDirtyChange?.(start !== initialStart || end !== initialEnd || responsible !== initialResponsible || selected.join("|") !== initialSelected.join("|") || cars.join("|") !== initialCars.join("|"));
+  }, [cars, detail, end, onDirtyChange, responsible, selected, start]);
   useEffect(() => {
     let active = true;
     setAvailability(null); setAvailabilityError("");
