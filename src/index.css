@@ -711,6 +711,17 @@ button.attachment-name:focus-visible { outline: 2px solid #ff7a00; outline-offse
 .production-modal fieldset { gap: 8px; }
 .production-modal legend { font-weight: 600; margin-bottom: 7px; }
 .production-modal a { color: #255a89; text-decoration: underline; overflow-wrap: anywhere; }
+@media (min-width: 761px) {
+  .project-card-modal { width: min(1080px, calc(100vw - 48px)); max-width: 1080px; }
+  .project-card-modal .project-form-existing { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px 18px; }
+  .project-card-modal .project-form-existing > .planning-dates,
+  .project-card-modal .project-form-existing > .field:last-of-type,
+  .project-card-modal .project-form-existing > .form-error { grid-column: 1 / -1; }
+  .project-card-modal .production-detail-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 15px; border: 1px solid #e2e9ef; border-radius: 10px; background: #fbfcfd; }
+  .project-card-modal .attachments-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .project-card-modal .attachment-media { aspect-ratio: 16 / 7; }
+  .project-card-modal .attachments-list-scroll { max-height: 390px; overflow-y: auto; padding-right: 5px; scrollbar-gutter: stable; }
+}
 @media (max-width: 760px) {
   .attachments-heading { align-items: flex-start; flex-direction: column; }
   .attachments-heading > .attachments-heading-actions { width: 100%; flex-wrap: wrap; }
