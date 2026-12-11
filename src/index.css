@@ -350,6 +350,8 @@ button:disabled { cursor: not-allowed; }
 .field label { color: #5d7082; font-size: 10px; font-weight: 600; }
 .field input, .field select, .field textarea { border-color: #dfe7ee; border-radius: 7px; font-size: 11px; }
 .field input:focus-visible, .field select:focus-visible, .field textarea:focus-visible { border-color: #8caac7; box-shadow: 0 0 0 3px #8caac71c; }
+.project-form-readonly :is(input, select, textarea):disabled { opacity: 1; color: #415971; background: #f5f8fa; -webkit-text-fill-color: #415971; }
+.project-form-existing .modal-footer { margin: 4px 0 0; padding: 13px 0 0; }
 .field select.form-select { height: 37px; padding: 0 10px; border: 1px solid #dfe7ee; color: #415971; background: #fff; }
 .form-row { display: flex; gap: 11px; }
 .modal-content { max-height: min(90vh, 760px); overflow-y: auto; max-width: 540px; padding: 22px; border-radius: 14px; }
@@ -668,6 +670,8 @@ button.attachment-name:focus-visible { outline: 2px solid #ff7a00; outline-offse
 .production-panel label { display: flex; flex-direction: column; gap: 5px; }
 .production-panel label:has(input[type="checkbox"]) { flex-direction: row; align-items: center; }
 .production-row, .production-actions { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; }
+.project-detail-actions { width: 100%; }
+.project-detail-save { margin-left: auto; }
 .production-row { justify-content: space-between; }
 .notification-panel.is-clickable { cursor: pointer; transition: border-color 140ms ease, box-shadow 140ms ease; }
 .notification-panel.is-clickable:hover { border-color: #8ea6ba; box-shadow: 0 4px 14px rgb(31 61 86 / 8%); }

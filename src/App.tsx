@@ -12,7 +12,7 @@ import { ProductionVehicleSchedule } from "@/components/ProductionVehicleSchedul
 import { ProductionMonthCalendar } from "@/components/ProductionMonthCalendar";
 import { ProductionProjectList } from "@/components/ProductionProjectList";
 import { ProjectAttachments } from "@/components/ProjectAttachments";
-import { ProjectConfidential } from "@/components/ProjectConfidential";
+import { ProjectConfidential, type ConfidentialChanges } from "@/components/ProjectConfidential";
 import { formatDate, formatDateTime } from "@/lib/date";
 import { telegramSdkReady } from "@/telegram-bootstrap";
 
@@ -38,7 +38,8 @@ export default function App() {
   const [screen, setScreen] = useState<Screen | null>(() => screenFromPath(window.location.pathname));
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [modal, setModal] = useState<"create" | "detail" | "edit" | "plan" | null>(null);
+  const [confidentialChanges, setConfidentialChanges] = useState<ConfidentialChanges | null>(null);
+  const [modal, setModal] = useState<"create" | "detail" | "plan" | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [createDates, setCreateDates] = useState<{ desiredStart: string; desiredEnd: string }>();
   const [busy, setBusy] = useState(false);
@@ -188,7 +189,7 @@ export default function App() {
     }
   }
   async function openProject(id: string) {
-    await perform(async () => { const [project, files] = await Promise.all([api.project(id), api.attachments(id)]); setDetail(project); setAttachments(files); setModal("detail"); });
+    await perform(async () => { const [project, files] = await Promise.all([api.project(id), api.attachments(id)]); setConfidentialChanges(null); setDetail(project); setAttachments(files); setModal("detail"); });
   }
   async function uploadFiles(projectId: string, files: File[], upload: typeof api.upload = api.upload) {
     const failed: string[] = [];
@@ -222,12 +223,14 @@ export default function App() {
     let failed: string[] = [];
     let confidentialFailed: string[] = [];
     let confidentialValuesFailed = false;
-    if (modal === "edit" && detail) {
+    if (modal === "detail" && detail) {
       const changes: Partial<ProjectValues> = {};
       for (const key of Object.keys(values) as (keyof ProjectValues)[]) {
         if (values[key] !== detail.project[key]) Object.assign(changes, { [key]: values[key] });
       }
       if (Object.keys(changes).length) await api.updateProject(detail.project.id, { ...changes, expectedUpdatedAt: detail.project.updatedAt });
+      if (confidentialChanges?.values) await api.saveConfidential(detail.project.id, confidentialChanges.values);
+      if (confidentialChanges?.files.length) confidentialFailed = await uploadFiles(detail.project.id, confidentialChanges.files, api.uploadConfidential);
     } else {
       const project = await api.createProject(values);
       failed = await uploadFiles(project.id, files);
@@ -237,8 +240,14 @@ export default function App() {
       }
       if (confidential?.files.length) confidentialFailed = await uploadFiles(project.id, confidential.files, api.uploadConfidential);
     }
+    if (modal === "detail" && detail) {
+      await refreshAfterWrite("Зміни збережено.", async () => { await Promise.all([refreshDetail(detail.project.id), refreshProjects(user)]); });
+      setConfidentialChanges(null);
+      if (confidentialFailed.length) setConnectionError(`Дані збережено, але не вдалося завантажити конфіденційні файли: ${confidentialFailed.join(", ")}.`);
+      return;
+    }
     setModal(null); setDetail(null);
-    await refreshAfterWrite("Зміни збережено.", () => refreshProjects(user));
+    await refreshAfterWrite("Об’єкт створено.", () => refreshProjects(user));
     reportFailedUploads(failed);
     if (confidentialValuesFailed || confidentialFailed.length) setConnectionError(`Об’єкт створено, але не вдалося зберегти частину конфіденційних даних${confidentialFailed.length ? `: ${confidentialFailed.join(", ")}` : ""}. Додайте їх у картці об’єкта.`);
   }
@@ -289,14 +298,14 @@ export default function App() {
     <Dialog open={modal !== null} onOpenChange={(open) => { if (!open && !uploading) setModal(null); }}><DialogContent className="modal-content production-modal">
       {connectionError && <p className="form-error" role="alert">{connectionError}</p>}
       {modal === "create" && <><DialogHeader><DialogTitle>Новий об’єкт</DialogTitle><DialogDescription>Об’єкт одразу стане доступним керівнику виробництва.</DialogDescription></DialogHeader><ProductionProjectForm initialDates={createDates} workTypes={data.workTypes} managers={data.users} isAdmin={admin} isManager={manager} onSave={saveProject} onCancel={() => setModal(null)} /></>}
-      {modal === "edit" && detail && <><DialogHeader><DialogTitle>Редагування об’єкта</DialogTitle><DialogDescription>{detail.project.name}</DialogDescription></DialogHeader><ProductionProjectForm key={detail.project.id} initial={detail.project} isManager={manager} isAdmin={admin} workTypes={data.workTypes} managers={data.users} onSave={saveProject} onCancel={() => setModal("detail")} /></>}
       {modal === "plan" && detail && <><DialogHeader><DialogTitle>Планування об’єкта</DialogTitle><DialogDescription>{detail.project.name}</DialogDescription></DialogHeader><ProductionPlanForm key={detail.project.id} detail={detail} employees={data.employees} vehicles={data.vehicles} onSaved={async (files) => { const failed = await uploadFiles(detail.project.id, files); setModal(null); await refreshAfterWrite("План збережено.", () => refreshProjects(user)); reportFailedUploads(failed); }} onCancel={() => setModal("detail")} /></>}
       {modal === "detail" && detail && <><DialogHeader><DialogTitle>{detail.project.name}</DialogTitle><DialogDescription>{statuses[detail.status]}</DialogDescription></DialogHeader><div className="form-stack">
-        <div className="production-detail-grid"><div><span>Підтвердження</span><strong>{detail.project.confirmedAt ? "100%" : "Попередньо"}</strong></div><div><span>Менеджер</span><strong>{detail.managerName ? `${detail.managerName} · ${detail.managerPhone || "Телефон не вказано"}` : "Не вказано"}</strong></div><div><span>Тип робіт</span><strong>{detail.workTypeName}</strong></div><div><span>Адреса</span><strong>{detail.project.address}</strong></div><div><span>Локація</span><strong>{detail.project.locationUrl?.match(/^https?:\/\//i) ? <a href={detail.project.locationUrl} target="_blank" rel="noreferrer">Відкрити на мапі</a> : "Не вказано"}</strong></div><div><span>Обсяг робіт</span><strong>{detail.project.volume || "Не вказано"}</strong></div><div><span>Бажані дати</span><strong>{period(detail.project.desiredStart, detail.project.desiredEnd)}</strong></div><div><span>Планові дати</span><strong>{period(detail.project.plannedStart, detail.project.plannedEnd)}</strong></div><div><span>Бригада</span><strong>{detail.team.length ? detail.team.map((person) => <span className="project-team-contact" key={person.id}>{person.name}{person.responsible ? " (відповідальний)" : ""} · {person.phone || "Телефон не вказано"}</span>) : "Не призначена"}</strong></div><div><span>Автомобілі</span><strong>{detail.vehicles.map((vehicle) => `${vehicle.name} (${vehicle.registration})`).join(", ") || "Не призначені"}</strong></div><div><span>Додаткова інформація</span><strong className="project-information">{detail.project.information || "Не вказано"}</strong></div>{detail.project.archivedAt && <div><span>Архівовано</span><strong>{formatDateTime(detail.project.archivedAt)}</strong></div>}</div>
+        <ProductionProjectForm key={`${detail.project.id}-${detail.project.updatedAt}`} formId="project-detail-form" showActions={false} initial={detail.project} editable={canEdit} managerName={detail.managerName} workTypeName={detail.workTypeName} isManager={manager} isAdmin={admin} workTypes={data.workTypes} managers={data.users} onSave={saveProject} />
+        <div className="production-detail-grid"><div><span>Підтвердження</span><strong>{detail.project.confirmedAt ? "100%" : "Попередньо"}</strong></div><div><span>Телефон менеджера</span><strong>{detail.managerPhone || "Не вказано"}</strong></div><div><span>Планові дати</span><strong>{period(detail.project.plannedStart, detail.project.plannedEnd)}</strong></div><div><span>Бригада</span><strong>{detail.team.length ? detail.team.map((person) => <span className="project-team-contact" key={person.id}>{person.name}{person.responsible ? " (відповідальний)" : ""} · {person.phone || "Телефон не вказано"}</span>) : "Не призначена"}</strong></div><div><span>Автомобілі</span><strong>{detail.vehicles.map((vehicle) => `${vehicle.name} (${vehicle.registration})`).join(", ") || "Не призначені"}</strong></div>{detail.project.archivedAt && <div><span>Архівовано</span><strong>{formatDateTime(detail.project.archivedAt)}</strong></div>}</div>
         <ProjectAttachments attachments={attachments} projectId={detail.project.id} canAdd={canEdit} canDelete={(file) => canEdit && (admin || file.uploaderId === user.id)} busy={busy || uploading} attachmentUrl={api.attachmentUrl} onUpload={async (files) => { await perform(async () => { const failed = await uploadFiles(detail.project.id, files); await refreshAfterWrite("Файли додано.", () => refreshDetail(detail.project.id)); if (failed.length) setConnectionError(`Не вдалося завантажити файли: ${failed.join(", ")}.`); }); }} onRename={async (file, name) => { await perform(async () => { await api.updateAttachment(detail.project.id, file.id, name, file.name); await refreshAfterWrite("Файл перейменовано.", () => refreshDetail(detail.project.id)); }); }} onDelete={async (file) => { await perform(async () => { await api.deleteAttachment(detail.project.id, file.id); await refreshAfterWrite("Файл видалено.", () => refreshDetail(detail.project.id)); }); }} />
-        {detail.confidential && <ProjectConfidential key={`${detail.project.id}-${detail.confidential.updatedAt ?? "empty"}-${detail.confidential.attachments.map((file) => file.id).join("-")}`} projectId={detail.project.id} information={detail.confidential} busy={busy || uploading} attachmentUrl={api.confidentialAttachmentUrl} onSave={async (values, files) => { await perform(async () => { if (values) await api.saveConfidential(detail.project.id, values); const failed = await uploadFiles(detail.project.id, files, api.uploadConfidential); await refreshAfterWrite("Конфіденційні дані збережено.", () => refreshDetail(detail.project.id)); if (failed.length) setConnectionError(`Дані збережено, але не вдалося завантажити конфіденційні файли: ${failed.join(", ")}.`); }); }} onDelete={async (file) => { await perform(async () => { await api.deleteConfidentialAttachment(detail.project.id, file.id); await refreshAfterWrite("Конфіденційний файл видалено.", () => refreshDetail(detail.project.id)); }); }} />}
+        {detail.confidential && <ProjectConfidential key={`${detail.project.id}-${detail.confidential.updatedAt ?? "empty"}-${detail.confidential.attachments.map((file) => file.id).join("-")}`} projectId={detail.project.id} information={detail.confidential} busy={busy || uploading} attachmentUrl={api.confidentialAttachmentUrl} onChanges={setConfidentialChanges} onDelete={async (file) => { await perform(async () => { await api.deleteConfidentialAttachment(detail.project.id, file.id); await refreshAfterWrite("Конфіденційний файл видалено.", () => refreshDetail(detail.project.id)); }); }} />}
         {canEdit && <label><input type="checkbox" checked={Boolean(detail.project.confirmedAt)} disabled={Boolean(detail.project.confirmedAt) || busy} onChange={() => setConfirming(true)} /> Підтвердити об’єкт</label>}
-        <div className="production-actions">{canEdit && <Button variant="outline" onClick={() => setModal("edit")}>Редагувати</Button>}{canPlan && !detail.project.archivedAt && <Button variant="outline" onClick={() => setModal("plan")}>Планувати</Button>}{canPlan && detail.project.plannedStart && <Button variant="outline" disabled={busy} onClick={() => { if (window.confirm("Зняти об’єкт із планування?")) void perform(async () => { await api.removePlan(detail.project.id); await refreshDetail(detail.project.id); await refreshProjects(user); }); }}>Зняти з планування</Button>}{!detail.project.archivedAt && (admin || head || (manager && detail.project.managerId === user.id)) && <Button variant="destructive" disabled={busy} onClick={() => { if (window.confirm("Архівувати об’єкт? Відновлення недоступне.")) void perform(async () => { await api.archiveProject(detail.project.id); setModal(null); await refreshAfterWrite("Об’єкт архівовано.", () => refreshProjects(user, true)); }); }}>Архівувати</Button>}</div>
+        <div className="production-actions project-detail-actions">{canPlan && !detail.project.archivedAt && <Button variant="outline" onClick={() => setModal("plan")}>Планувати</Button>}{!detail.project.archivedAt && (admin || head || (manager && detail.project.managerId === user.id)) && <Button variant="destructive" disabled={busy} onClick={() => { if (window.confirm("Архівувати об’єкт? Відновлення недоступне.")) void perform(async () => { await api.archiveProject(detail.project.id); setModal(null); await refreshAfterWrite("Об’єкт архівовано.", () => refreshProjects(user, true)); }); }}>Архівувати</Button>}{canPlan && detail.project.plannedStart && <Button variant="outline" disabled={busy} onClick={() => { if (window.confirm("Зняти об’єкт із планування?")) void perform(async () => { await api.removePlan(detail.project.id); await refreshDetail(detail.project.id); await refreshProjects(user); }); }}>Зняти з планування</Button>}{canEdit && <Button className="project-detail-save" type="submit" form="project-detail-form" disabled={busy || uploading || confidentialChanges?.valid === false}>Зберегти</Button>}</div>
       </div></>}
     </DialogContent></Dialog>
     <Dialog open={confirming} onOpenChange={setConfirming}><DialogContent className="modal-content"><DialogHeader><DialogTitle>Підтвердити об’єкт?</DialogTitle><DialogDescription>Підтвердження об’єкта незворотне. Після підтвердження та планування призначені працівники отримуватимуть Telegram-сповіщення про зміни об’єкта. Скасувати підтвердження неможливо.</DialogDescription></DialogHeader><div className="modal-footer"><Button variant="outline" onClick={() => setConfirming(false)} disabled={busy}>Скасувати</Button><Button disabled={busy} onClick={() => void perform(async () => { if (!detail) return; await api.confirmProject(detail.project.id); setConfirming(false); await refreshDetail(detail.project.id); await refreshProjects(user); })}>Підтвердити</Button></div></DialogContent></Dialog>
