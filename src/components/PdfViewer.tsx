@@ -33,9 +33,12 @@ export function PdfViewer({ url }: { url: string }) {
     void pdf.getPage(page).then(async (pdfPage) => {
       if (!active || !canvas.current) return;
       const base = pdfPage.getViewport({ scale: 1 });
-      const availableWidth = Math.min(900, Math.max(280, canvas.current.parentElement?.clientWidth ?? 900));
+      const pageContainer = canvas.current.parentElement;
+      const availableWidth = Math.max(1, (pageContainer?.clientWidth ?? 900) - 32);
+      const availableHeight = Math.max(1, (pageContainer?.clientHeight ?? 700) - 32);
       const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-      const viewport = pdfPage.getViewport({ scale: availableWidth / base.width * pixelRatio });
+      const fitScale = Math.min(availableWidth / base.width, availableHeight / base.height);
+      const viewport = pdfPage.getViewport({ scale: fitScale * pixelRatio });
       canvas.current.width = Math.floor(viewport.width);
       canvas.current.height = Math.floor(viewport.height);
       canvas.current.style.width = `${Math.floor(viewport.width / pixelRatio)}px`;
