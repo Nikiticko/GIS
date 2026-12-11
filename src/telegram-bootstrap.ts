@@ -1,6 +1,6 @@
 declare global {
   interface Window {
-    Telegram?: { WebApp: { initData: string; platform?: string; ready: () => void; expand: () => void; BackButton?: { show: () => void; hide: () => void; onClick: (callback: () => void) => void; offClick: (callback: () => void) => void } } };
+    Telegram?: { WebApp: { initData: string; platform?: string; ready: () => void; expand: () => void; downloadFile?: (params: { url: string; file_name: string }, callback?: (accepted: boolean) => void) => void; BackButton?: { show: () => void; hide: () => void; onClick: (callback: () => void) => void; offClick: (callback: () => void) => void } } };
   }
 }
 

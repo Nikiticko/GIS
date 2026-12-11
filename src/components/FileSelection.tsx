@@ -28,7 +28,7 @@ function PendingFileTile({ file, disabled, onPreview, onRename, onRemove }: { fi
   };
   return <article className="attachment-item pending-attachment-item">
     <a className="attachment-preview" href={previewUrl} target="_blank" rel="noreferrer" aria-label={`Переглянути ${file.name}`} title="Відкрити попередній перегляд" onClick={onPreview ? (event) => { event.preventDefault(); onPreview(); } : undefined}>
-      <div className="attachment-media">{file.type.startsWith("image/") ? <img src={previewUrl} alt="" /> : file.type === "application/pdf" ? <iframe src={`${previewUrl}#toolbar=0&navpanes=0`} title={`Попередній перегляд ${file.name}`} tabIndex={-1} /> : <Icon />}</div>
+      <div className="attachment-media">{file.type.startsWith("image/") ? <img src={previewUrl} alt="" /> : <Icon />}</div>
     </a>
     {!editing && <button className="attachment-name" type="button" disabled={disabled} title="Перейменувати" onClick={() => setEditing(true)}>{file.name}</button>}
     {!editing && <div className="attachment-actions"><Button type="button" variant="secondary" size="icon-xs" disabled={disabled} aria-label={`Перейменувати ${file.name}`} title="Перейменувати" onClick={() => setEditing(true)}><Pencil /></Button><Button type="button" variant="destructive" size="icon-xs" disabled={disabled} aria-label={`Прибрати ${file.name}`} title="Прибрати" onClick={onRemove}><Trash2 /></Button></div>}

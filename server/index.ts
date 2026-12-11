@@ -104,6 +104,12 @@ function safeDownloadName(name: string, fallback: string) {
   const cleaned = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim().replace(/[. ]+$/g, "");
   return (cleaned || fallback).slice(0, 180);
 }
+function asciiDownloadName(name: string, fallback: string) {
+  return safeDownloadName(name, fallback).replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_") || fallback;
+}
+function allowTelegramDownload(reply: FastifyReply) {
+  reply.header("Access-Control-Allow-Origin", "https://web.telegram.org").header("Access-Control-Allow-Credentials", "true");
+}
 function uniqueArchiveNames(items: { name: string }[]) {
   const used = new Set<string>();
   return items.map((item, index) => {
@@ -122,7 +128,8 @@ async function sendAttachmentArchive(reply: FastifyReply, projectName: string, i
   const filename = `${safeDownloadName(projectName, "object")}${suffix}.zip`;
   archive.on("warning", (error: Error) => app.log.warn({ error }, "Попередження під час створення ZIP"));
   archive.on("error", (error: Error) => archive.destroy(error));
-  reply.header("Content-Type", "application/zip").header("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`).header("X-Content-Type-Options", "nosniff");
+  allowTelegramDownload(reply);
+  reply.header("Content-Type", "application/zip").header("Content-Disposition", `attachment; filename="${asciiDownloadName(filename, "attachments.zip")}"; filename*=UTF-8''${encodeURIComponent(filename)}`).header("X-Content-Type-Options", "nosniff");
   const names = uniqueArchiveNames(items);
   void (async () => {
     try {
@@ -1198,7 +1205,8 @@ app.get("/api/projects/:id/attachments/:attachmentId", async (request, reply) =>
   const contentType = storedContentType === "application/pdf" || storedContentType.startsWith("image/") || storedContentType.startsWith("video/") || storedContentType.startsWith("audio/") || storedContentType.startsWith("text/") ? storedContentType : "application/octet-stream";
   const disposition = (request.query as { download?: string }).download === "1" || contentType === "application/octet-stream" ? "attachment" : "inline";
   const etag = `"attachment-${item.id}"`;
-  reply.header("Content-Type", contentType).header("X-Content-Type-Options", "nosniff").header("Content-Disposition", `${disposition}; filename*=UTF-8''${encodeURIComponent(item.name)}`).header("Accept-Ranges", "bytes").header("Cache-Control", "private, max-age=300").header("ETag", etag);
+  if (disposition === "attachment") allowTelegramDownload(reply);
+  reply.header("Content-Type", contentType).header("X-Content-Type-Options", "nosniff").header("Content-Disposition", `${disposition}; filename="${asciiDownloadName(item.name, "file")}"; filename*=UTF-8''${encodeURIComponent(item.name)}`).header("Accept-Ranges", "bytes").header("Cache-Control", "private, max-age=300").header("ETag", etag);
   if (request.headers["if-none-match"] === etag && !request.headers.range) return reply.code(304).send();
   const range = byteRange(request.headers.range, item.size);
   if (range === null) return reply.code(416).header("Content-Range", `bytes */${item.size}`).send();
@@ -1400,7 +1408,8 @@ app.get("/api/projects/:id/confidential/attachments/:attachmentId", async (reque
   const safeType = item.contentType.toLowerCase(), contentType = safeType === "application/pdf" || /^(image|video|audio|text)\//.test(safeType) ? safeType : "application/octet-stream";
   const disposition = (request.query as { download?: string }).download === "1" || contentType === "application/octet-stream" ? "attachment" : "inline";
   const etag = `"confidential-attachment-${item.id}"`;
-  reply.header("Content-Type", contentType).header("X-Content-Type-Options", "nosniff").header("Content-Disposition", `${disposition}; filename*=UTF-8''${encodeURIComponent(item.name)}`).header("Accept-Ranges", "bytes").header("Cache-Control", "private, max-age=300").header("ETag", etag);
+  if (disposition === "attachment") allowTelegramDownload(reply);
+  reply.header("Content-Type", contentType).header("X-Content-Type-Options", "nosniff").header("Content-Disposition", `${disposition}; filename="${asciiDownloadName(item.name, "file")}"; filename*=UTF-8''${encodeURIComponent(item.name)}`).header("Accept-Ranges", "bytes").header("Cache-Control", "private, max-age=300").header("ETag", etag);
   if (request.headers["if-none-match"] === etag && !request.headers.range) return reply.code(304).send();
   const range = byteRange(request.headers.range, item.size);
   if (range === null) return reply.code(416).header("Content-Range", `bytes */${item.size}`).send();
