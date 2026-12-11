@@ -96,7 +96,16 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
         const response = await fetch(`${url}?check=1`, { credentials: "same-origin" });
         if (!response.ok) { const data = await response.json().catch(() => ({})) as { error?: string }; throw new Error(data.error || "Не вдалося підготувати архів."); }
       }
-      downloadFile(url, `${title}.zip`);
+      // Telegram's native downloadFile handles individual attachment responses,
+      // but fails on the ZIP endpoint's chunked streaming response (no Content-Length).
+      // Opening it in the authenticated WebView lets the browser stream the archive.
+      if (window.Telegram?.WebApp.initData) {
+        const link = document.createElement("a");
+        link.href = new URL(url, window.location.origin).href;
+        link.target = "_blank";
+        link.rel = "noopener";
+        document.body.append(link); link.click(); link.remove();
+      } else downloadFile(url, `${title}.zip`);
     } catch (error) { setDownloadError(error instanceof Error ? error.message : "Не вдалося підготувати архів."); }
     finally { setPreparing(false); }
   };
