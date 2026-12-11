@@ -24,7 +24,7 @@ function canPreview(contentType: string) {
   return contentType.startsWith("image/") || contentType.startsWith("video/") || contentType.startsWith("audio/") || contentType.startsWith("text/") || contentType === "application/pdf";
 }
 
-export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, canRename = true, busy, attachmentUrl, onUpload, onRename, onDelete, title = "Вкладення", emptyText = "До об’єкта ще не додано файлів.", pendingFiles, onPendingFilesChange }: {
+export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, canRename = true, busy, attachmentUrl, onUpload, onRename, onDelete, title = "Вкладення", emptyText = "До об’єкта ще не додано файлів.", pendingFiles, onPendingFilesChange, pendingDeleteIds, onPendingDeleteChange }: {
   attachments: Attachment[];
   projectId: string;
   canAdd: boolean;
@@ -39,6 +39,8 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
   emptyText?: string;
   pendingFiles?: File[];
   onPendingFilesChange?: (files: File[]) => void;
+  pendingDeleteIds?: string[];
+  onPendingDeleteChange?: (ids: string[]) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<Attachment | null>(null);
@@ -51,7 +53,8 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
     return () => { document.body.style.overflow = overflow; window.removeEventListener("keydown", close); };
   }, [preview]);
   const previewUrl = preview ? attachmentUrl(projectId, preview.id) : "";
-  const visibleFileCount = attachments.length + (pendingFiles?.length ?? 0);
+  const visibleAttachments = pendingDeleteIds ? attachments.filter((attachment) => !pendingDeleteIds.includes(attachment.id)) : attachments;
+  const visibleFileCount = visibleAttachments.length + (pendingFiles?.length ?? 0);
   return <section className="attachments-section">
     <div className="attachments-heading">
       <div><strong>{title}</strong><span>{visibleFileCount ? fileCount(visibleFileCount) : "Файлів немає"}</span></div>
@@ -64,7 +67,7 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
         }
       }} /><Button type="button" variant="outline" disabled={busy} onClick={() => input.current?.click()}><Upload data-icon="inline-start" />{busy ? "Завантаження…" : "Додати файли"}</Button></>}
     </div>
-    {attachments.length ? <div className="attachments-list">{attachments.map((attachment) => <AttachmentTile key={attachment.id} attachment={attachment} url={attachmentUrl(projectId, attachment.id)} editable={canDelete(attachment)} renameable={canRename && canDelete(attachment)} busy={busy} onPreview={() => setPreview(attachment)} onRename={onRename} onDelete={onDelete} />)}</div> : pendingFiles?.length ? null : <div className="attachments-empty"><File /><span>{emptyText}</span></div>}
+    {visibleAttachments.length ? <div className="attachments-list">{visibleAttachments.map((attachment) => <AttachmentTile key={attachment.id} attachment={attachment} url={attachmentUrl(projectId, attachment.id)} editable={canDelete(attachment)} renameable={canRename && canDelete(attachment)} busy={busy} onPreview={() => setPreview(attachment)} onRename={onRename} onDelete={onPendingDeleteChange ? async (file) => onPendingDeleteChange([...pendingDeleteIds ?? [], file.id]) : onDelete} />)}</div> : pendingFiles?.length ? null : <div className="attachments-empty"><File /><span>{emptyText}</span></div>}
     {pendingFiles && onPendingFilesChange && <FileSelection id={`pending-attachments-${projectId}`} files={pendingFiles} disabled={busy} onChange={onPendingFilesChange} showPicker={false} />}
     {preview && createPortal(<div className="attachment-viewer" role="dialog" aria-modal="true" aria-label={`Перегляд ${preview.name}`} onClick={() => setPreview(null)}>
       <div className="attachment-viewer-panel" onClick={(event) => event.stopPropagation()}>
