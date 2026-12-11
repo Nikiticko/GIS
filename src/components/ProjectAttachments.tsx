@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, File, FileArchive, FileImage, FileText, Pencil, Trash2, Upload, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Download, Ellipsis, File, FileArchive, FileImage, FileText, Pencil, Trash2, Upload, X } from "lucide-react";
 import { type Attachment } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,7 +24,7 @@ function canPreview(contentType: string) {
   return contentType.startsWith("image/") || contentType.startsWith("video/") || contentType.startsWith("audio/") || contentType.startsWith("text/") || contentType === "application/pdf";
 }
 
-export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, canRename = true, busy, attachmentUrl, onUpload, onRename, onDelete, title = "Вкладення", emptyText = "До об’єкта ще не додано файлів.", pendingFiles, onPendingFilesChange, pendingDeleteIds, onPendingDeleteChange }: {
+export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, canRename = true, busy, attachmentUrl, archiveUrl, onUpload, onRename, onDelete, title = "Вкладення", emptyText = "До об’єкта ще не додано файлів.", pendingFiles, onPendingFilesChange, pendingDeleteIds, onPendingDeleteChange }: {
   attachments: Attachment[];
   projectId: string;
   canAdd: boolean;
@@ -32,6 +32,7 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
   canRename?: boolean;
   busy: boolean;
   attachmentUrl: (projectId: string, attachmentId: string) => string;
+  archiveUrl: (projectId: string) => string;
   onUpload: (files: File[]) => Promise<void>;
   onRename: (attachment: Attachment, name: string) => Promise<void>;
   onDelete: (attachment: Attachment) => Promise<void>;
@@ -43,36 +44,56 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
   onPendingDeleteChange?: (ids: string[]) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const [preview, setPreview] = useState<Attachment | null>(null);
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
+  const touchStart = useRef<number | null>(null);
+  const visibleAttachments = pendingDeleteIds ? attachments.filter((attachment) => !pendingDeleteIds.includes(attachment.id)) : attachments;
+  const preview = previewIndex === null ? null : visibleAttachments[previewIndex] ?? null;
+  const movePreview = (amount: number) => setPreviewIndex((current) => current === null ? null : (current + amount + visibleAttachments.length) % visibleAttachments.length);
   useEffect(() => {
     if (!preview) return;
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setPreview(null); };
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPreviewIndex(null);
+      else if (event.key === "ArrowLeft") movePreview(-1);
+      else if (event.key === "ArrowRight") movePreview(1);
+    };
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    window.addEventListener("keydown", close);
-    return () => { document.body.style.overflow = overflow; window.removeEventListener("keydown", close); };
-  }, [preview]);
+    window.addEventListener("keydown", keydown);
+    return () => { document.body.style.overflow = overflow; window.removeEventListener("keydown", keydown); };
+  }, [preview, visibleAttachments.length]);
   const previewUrl = preview ? attachmentUrl(projectId, preview.id) : "";
-  const visibleAttachments = pendingDeleteIds ? attachments.filter((attachment) => !pendingDeleteIds.includes(attachment.id)) : attachments;
   const visibleFileCount = visibleAttachments.length + (pendingFiles?.length ?? 0);
+  const downloadAll = async () => {
+    setPreparing(true); setDownloadError("");
+    const url = archiveUrl(projectId);
+    try {
+      const response = await fetch(`${url}?check=1`, { credentials: "same-origin" });
+      if (!response.ok) { const data = await response.json().catch(() => ({})) as { error?: string }; throw new Error(data.error || "Не вдалося підготувати архів."); }
+      const link = document.createElement("a"); link.href = url; document.body.append(link); link.click(); link.remove();
+    } catch (error) { setDownloadError(error instanceof Error ? error.message : "Не вдалося підготувати архів."); }
+    finally { setPreparing(false); }
+  };
   return <section className="attachments-section">
     <div className="attachments-heading">
       <div><strong>{title}</strong><span>{visibleFileCount ? fileCount(visibleFileCount) : "Файлів немає"}</span></div>
-      {canAdd && <><Input ref={input} className="attachments-input" type="file" multiple disabled={busy} onChange={(event) => {
+      <div className="attachments-heading-actions">{visibleAttachments.length >= 2 && <Button type="button" variant="outline" disabled={busy || preparing} onClick={downloadAll}><Download data-icon="inline-start" />{preparing ? "Готуємо архів…" : "Завантажити всі"}</Button>}{canAdd && <><Input ref={input} className="attachments-input" type="file" multiple disabled={busy} onChange={(event) => {
         const files = Array.from(event.target.files ?? []);
         event.target.value = "";
         if (files.length) {
           if (pendingFiles && onPendingFilesChange) onPendingFilesChange([...pendingFiles, ...files]);
           else void onUpload(files);
         }
-      }} /><Button type="button" variant="outline" disabled={busy} onClick={() => input.current?.click()}><Upload data-icon="inline-start" />{busy ? "Завантаження…" : "Додати файли"}</Button></>}
+      }} /><Button type="button" variant="outline" disabled={busy} onClick={() => input.current?.click()}><Upload data-icon="inline-start" />{busy ? "Завантаження…" : "Додати файли"}</Button></>}</div>
     </div>
-    {visibleAttachments.length ? <div className="attachments-list">{visibleAttachments.map((attachment) => <AttachmentTile key={attachment.id} attachment={attachment} url={attachmentUrl(projectId, attachment.id)} editable={canDelete(attachment)} renameable={canRename && canDelete(attachment)} busy={busy} onPreview={() => setPreview(attachment)} onRename={onRename} onDelete={onPendingDeleteChange ? async (file) => onPendingDeleteChange([...pendingDeleteIds ?? [], file.id]) : onDelete} />)}</div> : pendingFiles?.length ? null : <div className="attachments-empty"><File /><span>{emptyText}</span></div>}
+    {visibleAttachments.length ? <div className="attachments-list">{visibleAttachments.map((attachment, index) => <AttachmentTile key={attachment.id} attachment={attachment} url={attachmentUrl(projectId, attachment.id)} editable={canDelete(attachment)} renameable={canRename && canDelete(attachment)} busy={busy} onPreview={() => setPreviewIndex(index)} onRename={onRename} onDelete={onPendingDeleteChange ? async (file) => onPendingDeleteChange([...pendingDeleteIds ?? [], file.id]) : onDelete} />)}</div> : pendingFiles?.length ? null : <div className="attachments-empty"><File /><span>{emptyText}</span></div>}
     {pendingFiles && onPendingFilesChange && <FileSelection id={`pending-attachments-${projectId}`} files={pendingFiles} disabled={busy} onChange={onPendingFilesChange} showPicker={false} />}
-    {preview && createPortal(<div className="attachment-viewer" role="dialog" aria-modal="true" aria-label={`Перегляд ${preview.name}`} onClick={() => setPreview(null)}>
+    {downloadError && <p className="form-error" role="alert">{downloadError}</p>}
+    {preview && createPortal(<div className="attachment-viewer" role="dialog" aria-modal="true" aria-label={`Перегляд ${preview.name}`} onClick={() => setPreviewIndex(null)} onTouchStart={(event) => { touchStart.current = event.changedTouches[0]?.clientX ?? null; }} onTouchEnd={(event) => { const end = event.changedTouches[0]?.clientX; if (touchStart.current !== null && end !== undefined && Math.abs(end - touchStart.current) > 50) movePreview(end > touchStart.current ? -1 : 1); touchStart.current = null; }}>
       <div className="attachment-viewer-panel" onClick={(event) => event.stopPropagation()}>
-        <header><strong title={preview.name}>{preview.name}</strong><Button type="button" variant="secondary" size="icon" aria-label="Закрити перегляд" title="Закрити" onClick={() => setPreview(null)}><X /></Button></header>
-        <div className="attachment-viewer-content">{preview.contentType.startsWith("image/") ? <img src={previewUrl} alt={preview.name} /> : preview.contentType.startsWith("video/") ? <video src={previewUrl} controls autoPlay playsInline /> : preview.contentType.startsWith("audio/") ? <audio src={previewUrl} controls autoPlay /> : <iframe src={previewUrl} title={preview.name} />}</div>
+        <header><div className="attachment-viewer-title"><strong title={preview.name}>{preview.name}</strong><span>{(previewIndex ?? 0) + 1} з {visibleAttachments.length}</span></div><div className="attachment-viewer-actions"><a className="viewer-download" href={`${previewUrl}?download=1`}><Download />Завантажити</a><Button type="button" variant="secondary" size="icon" aria-label="Закрити перегляд" title="Закрити" onClick={() => setPreviewIndex(null)}><X /></Button></div></header>
+        <div className="attachment-viewer-content">{visibleAttachments.length > 1 && <Button className="viewer-nav previous" type="button" variant="secondary" size="icon" aria-label="Попереднє вкладення" onClick={() => movePreview(-1)}><ChevronLeft /></Button>}{preview.contentType.startsWith("image/") ? <img src={previewUrl} alt={preview.name} /> : preview.contentType.startsWith("video/") ? <video src={previewUrl} controls autoPlay playsInline /> : preview.contentType.startsWith("audio/") ? <audio src={previewUrl} controls autoPlay /> : <iframe src={previewUrl} title={preview.name} />}{visibleAttachments.length > 1 && <Button className="viewer-nav next" type="button" variant="secondary" size="icon" aria-label="Наступне вкладення" onClick={() => movePreview(1)}><ChevronRight /></Button>}</div>
       </div>
     </div>, document.body)}
   </section>;
@@ -80,19 +101,27 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
 
 function AttachmentTile({ attachment, url, editable, renameable, busy, onPreview, onRename, onDelete }: { attachment: Attachment; url: string; editable: boolean; renameable: boolean; busy: boolean; onPreview: () => void; onRename: (attachment: Attachment, name: string) => Promise<void>; onDelete: (attachment: Attachment) => Promise<void> }) {
   const [editing, setEditing] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menu = useRef<HTMLDivElement>(null);
   const [name, setName] = useState(attachment.name);
   const Icon = fileIcon(attachment.contentType);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (event: PointerEvent) => { if (!menu.current?.contains(event.target as Node)) setMenuOpen(false); };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [menuOpen]);
   const save = () => {
     const next = name.trim();
-    if (!next || next === attachment.name) { setName(attachment.name); setEditing(false); return; }
+    if (!next) { setName(attachment.name); setEditing(false); return; }
     void onRename(attachment, next).then(() => setEditing(false));
   };
   return <article className="attachment-item">
     <a className="attachment-preview" href={url} aria-label={`Відкрити ${attachment.name}`} title="Відкрити файл" onClick={(event) => { if (canPreview(attachment.contentType)) { event.preventDefault(); onPreview(); } }}>
       <div className="attachment-media">{attachment.contentType.startsWith("image/") ? <img src={`${url}/thumbnail`} alt="" loading="lazy" /> : attachment.contentType === "application/pdf" ? <PdfThumbnail url={url} /> : <Icon />}</div>
     </a>
-    {!editing && (renameable ? <button className="attachment-name" type="button" disabled={busy} title="Перейменувати" onClick={() => setEditing(true)}>{attachment.name}</button> : <strong className="attachment-name" title={attachment.name}>{attachment.name}</strong>)}
-    {editable && !editing && <div className="attachment-actions">{renameable && <Button type="button" variant="secondary" size="icon-xs" disabled={busy} aria-label={`Перейменувати ${attachment.name}`} title="Перейменувати" onClick={() => setEditing(true)}><Pencil /></Button>}<Button type="button" variant="destructive" size="icon-xs" disabled={busy} aria-label={`Видалити ${attachment.name}`} title="Видалити" onClick={() => { if (window.confirm(`Видалити файл «${attachment.name}»?`)) void onDelete(attachment); }}><Trash2 /></Button></div>}
+    {!editing && (renameable ? <button className="attachment-name" type="button" disabled={busy} title="Перейменувати" onClick={() => setEditing(true)}>{name}</button> : <strong className="attachment-name" title={attachment.name}>{attachment.name}</strong>)}
+    {!editing && <div className="attachment-actions" ref={menu}><Button type="button" variant="secondary" size="icon-xs" disabled={busy} aria-label={`Дії з файлом ${attachment.name}`} aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}><Ellipsis /></Button>{menuOpen && <div className="attachment-menu"><a href={`${url}?download=1`} onClick={() => setMenuOpen(false)}><Download />Завантажити</a>{renameable && <button type="button" onClick={() => { setMenuOpen(false); setEditing(true); }}><Pencil />Перейменувати</button>}{editable && <button type="button" className="delete" onClick={() => { setMenuOpen(false); if (window.confirm(`Видалити файл «${attachment.name}»?`)) void onDelete(attachment); }}><Trash2 />Видалити</button>}</div>}</div>}
     {editing && <div className="attachment-rename"><Input aria-label={`Нова назва для ${attachment.name}`} value={name} maxLength={255} autoFocus onChange={(event) => setName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); save(); } else if (event.key === "Escape") { setName(attachment.name); setEditing(false); } }} /><Button type="button" variant="secondary" size="icon-xs" disabled={busy || !name.trim()} aria-label="Зберегти назву" onClick={save}><Check /></Button><Button type="button" variant="ghost" size="icon-xs" disabled={busy} aria-label="Скасувати перейменування" onClick={() => { setName(attachment.name); setEditing(false); }}><X /></Button></div>}
   </article>;
 }

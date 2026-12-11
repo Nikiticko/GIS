@@ -1,4 +1,4 @@
-import Fastify from "fastify";
+import Fastify, { type FastifyReply } from "fastify";
 import cookie from "@fastify/cookie";
 import multipart from "@fastify/multipart";
 import { DeleteObjectCommand, GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
@@ -13,6 +13,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { z } from "zod";
 import sharp from "sharp";
+import { ZipArchive } from "archiver";
 import { assignments, attachments, audit, confidentialAttachments, notificationBatches, notifications, projectConfidential, projects, projectVehicles, sessions, storageDeletionJobs, telegramAttachmentDeliveries, telegramDeliveries, telegramLinks, telegramLinkTokens, users, vehicles, workTypes, type NotificationPayload } from "./schema.js";
 import { telegramDeliveryIsTerminal, telegramMessage } from "./telegram.js";
 import { confidentialAccess } from "./confidential-access.js";
@@ -100,6 +101,38 @@ async function storedAttachmentStream(key: string) {
   if (object.Body instanceof Readable) return object.Body;
   if (!object.Body) throw new Error("Файл вкладення не знайдено");
   return Readable.from(await object.Body.transformToByteArray());
+}
+function safeDownloadName(name: string, fallback: string) {
+  const cleaned = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim().replace(/[. ]+$/g, "");
+  return (cleaned || fallback).slice(0, 180);
+}
+function uniqueArchiveNames(items: { name: string }[]) {
+  const used = new Set<string>();
+  return items.map((item, index) => {
+    const original = safeDownloadName(item.name, `file-${index + 1}`);
+    const dot = original.lastIndexOf(".");
+    const base = dot > 0 ? original.slice(0, dot) : original;
+    const extension = dot > 0 ? original.slice(dot) : "";
+    let candidate = original, suffix = 2;
+    while (used.has(candidate.toLocaleLowerCase())) candidate = `${base} (${suffix++})${extension}`;
+    used.add(candidate.toLocaleLowerCase());
+    return candidate;
+  });
+}
+async function sendAttachmentArchive(reply: FastifyReply, projectName: string, items: { name: string; storageKey: string }[], suffix = "") {
+  const archive = new ZipArchive({ zlib: { level: 6 } });
+  const filename = `${safeDownloadName(projectName, "object")}${suffix}.zip`;
+  archive.on("warning", (error: Error) => app.log.warn({ error }, "Попередження під час створення ZIP"));
+  archive.on("error", (error: Error) => archive.destroy(error));
+  reply.header("Content-Type", "application/zip").header("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`).header("X-Content-Type-Options", "nosniff");
+  const names = uniqueArchiveNames(items);
+  void (async () => {
+    try {
+      for (let index = 0; index < items.length; index++) archive.append(await storedAttachmentStream(items[index].storageKey), { name: names[index] });
+      await archive.finalize();
+    } catch (error) { archive.destroy(error as Error); }
+  })();
+  return reply.send(archive);
 }
 async function ensureAttachmentThumbnail(item: { id: string; storageKey: string; contentType: string }) {
   const path = attachmentThumbnailPath(item.id);
@@ -1095,6 +1128,21 @@ app.get("/api/projects/:id/attachments/:attachmentId/thumbnail", async (request,
   const info = await stat(path);
   return reply.header("Content-Type", "image/webp").header("Content-Length", info.size).send(createReadStream(path));
 });
+app.get("/api/projects/:id/attachments-download", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const params = uuidParam.safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ error: "Некоректний ідентифікатор." });
+  if (!await attachmentAccess(params.data.id, actor, false)) return reply.code(403).send({ error: "Недостатньо прав." });
+  const [project, items] = await Promise.all([
+    db.select({ name: projects.name }).from(projects).where(eq(projects.id, params.data.id)).limit(1),
+    db.select({ name: attachments.name, storageKey: attachments.storageKey }).from(attachments).where(and(eq(attachments.projectId, params.data.id), isNull(attachments.deletedAt))).orderBy(attachments.createdAt, attachments.id),
+  ]);
+  if (!project[0]) return reply.code(404).send({ error: "Об’єкт не знайдено." });
+  if (items.length < 2) return reply.code(400).send({ error: "Для архіву потрібно щонайменше два вкладення." });
+  if ((request.query as { check?: string }).check === "1") return { ok: true };
+  return sendAttachmentArchive(reply, project[0].name, items);
+});
 app.get("/api/projects/:id/attachments/:attachmentId", async (request, reply) => {
   const actor = await currentUser(request.cookies[sessionCookie]);
   if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
@@ -1105,7 +1153,7 @@ app.get("/api/projects/:id/attachments/:attachmentId", async (request, reply) =>
   if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
   const storedContentType = item.contentType.toLowerCase();
   const contentType = storedContentType === "application/pdf" || storedContentType.startsWith("image/") || storedContentType.startsWith("video/") || storedContentType.startsWith("audio/") || storedContentType.startsWith("text/") ? storedContentType : "application/octet-stream";
-  const disposition = contentType === "application/octet-stream" ? "attachment" : "inline";
+  const disposition = (request.query as { download?: string }).download === "1" || contentType === "application/octet-stream" ? "attachment" : "inline";
   const etag = `"attachment-${item.id}"`;
   reply.header("Content-Type", contentType).header("X-Content-Type-Options", "nosniff").header("Content-Disposition", `${disposition}; filename*=UTF-8''${encodeURIComponent(item.name)}`).header("Accept-Ranges", "bytes").header("Cache-Control", "private, max-age=300").header("ETag", etag);
   if (request.headers["if-none-match"] === etag && !request.headers.range) return reply.code(304).send();
@@ -1267,6 +1315,23 @@ app.get("/api/projects/:id/confidential/attachments/:attachmentId/thumbnail", as
   return reply.header("Content-Type", "image/webp").header("Content-Length", info.size).header("Cache-Control", "private, max-age=300").send(createReadStream(path));
 });
 
+app.get("/api/projects/:id/confidential/attachments-download", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const params = uuidParam.safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ error: "Некоректний ідентифікатор." });
+  const permission = await db.transaction((tx) => confidentialProjectAccess(tx, params.data.id, actor.id));
+  if (!permission.canView) return reply.code(403).send({ error: "Недостатньо прав." });
+  const [project, items] = await Promise.all([
+    db.select({ name: projects.name }).from(projects).where(eq(projects.id, params.data.id)).limit(1),
+    db.select({ name: confidentialAttachments.name, storageKey: confidentialAttachments.storageKey }).from(confidentialAttachments).where(and(eq(confidentialAttachments.projectId, params.data.id), isNull(confidentialAttachments.deletedAt))).orderBy(confidentialAttachments.createdAt, confidentialAttachments.id),
+  ]);
+  if (!project[0]) return reply.code(404).send({ error: "Об’єкт не знайдено." });
+  if (items.length < 2) return reply.code(400).send({ error: "Для архіву потрібно щонайменше два вкладення." });
+  if ((request.query as { check?: string }).check === "1") return { ok: true };
+  return sendAttachmentArchive(reply, project[0].name, items, "-confidential");
+});
+
 app.get("/api/projects/:id/confidential/attachments/:attachmentId", async (request, reply) => {
   const actor = await currentUser(request.cookies[sessionCookie]);
   if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
@@ -1277,7 +1342,8 @@ app.get("/api/projects/:id/confidential/attachments/:attachmentId", async (reque
   const [item] = await db.select().from(confidentialAttachments).where(and(eq(confidentialAttachments.id, params.data.attachmentId), eq(confidentialAttachments.projectId, params.data.id), isNull(confidentialAttachments.deletedAt)));
   if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
   const safeType = item.contentType.toLowerCase(), contentType = safeType === "application/pdf" || /^(image|video|audio|text)\//.test(safeType) ? safeType : "application/octet-stream";
-  reply.header("Content-Type", contentType).header("X-Content-Type-Options", "nosniff").header("Content-Disposition", `${contentType === "application/octet-stream" ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(item.name)}`).header("Cache-Control", "private, max-age=300");
+  const disposition = (request.query as { download?: string }).download === "1" || contentType === "application/octet-stream" ? "attachment" : "inline";
+  reply.header("Content-Type", contentType).header("X-Content-Type-Options", "nosniff").header("Content-Disposition", `${disposition}; filename*=UTF-8''${encodeURIComponent(item.name)}`).header("Cache-Control", "private, max-age=300");
   return reply.send(await storedAttachmentStream(item.storageKey));
 });
 

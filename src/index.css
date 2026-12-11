@@ -364,15 +364,17 @@ button:disabled { cursor: not-allowed; }
 .attachments-section { display: flex; flex-direction: column; gap: 10px; padding: 13px; border: 1px solid #e2e9ef; border-radius: 10px; background: #fbfcfd; }
 .attachments-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .attachments-heading > div { display: flex; flex-direction: column; gap: 2px; }
+.attachments-heading > .attachments-heading-actions { align-items: center; flex-direction: row; gap: 7px; }
 .attachments-heading strong { color: #324b62; font-size: 11px; }
 .attachments-heading span { color: #8a9aa8; font-size: 9px; }
 .attachments-input { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
 .attachments-list, .pending-files-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 9px; }
-.attachment-item { position: relative; min-width: 0; overflow: hidden; border: 1px solid #e5ebf0; border-radius: 9px; background: #fff; transition: border-color .15s, box-shadow .15s; }
+.attachment-item { position: relative; min-width: 0; overflow: visible; border: 1px solid #e5ebf0; border-radius: 9px; background: #fff; transition: border-color .15s, box-shadow .15s; }
 .attachment-item:hover { border-color: #b9cddd; box-shadow: 0 3px 10px rgb(23 72 111 / 8%); }
+.attachment-item:has(.attachment-menu) { z-index: 3; }
 .attachment-preview { display: flex; min-width: 0; flex-direction: column; color: inherit; text-decoration: none; }
 .attachment-preview:focus-visible { outline: 2px solid #ff7a00; outline-offset: 2px; border-radius: 8px; }
-.attachment-media { display: grid; width: 100%; aspect-ratio: 4 / 3; place-items: center; overflow: hidden; color: #60798f; background: #edf3f7; border-bottom: 1px solid #e5ebf0; }
+.attachment-media { display: grid; width: 100%; aspect-ratio: 4 / 3; place-items: center; overflow: hidden; color: #60798f; background: #edf3f7; border-bottom: 1px solid #e5ebf0; border-radius: 8px 8px 0 0; }
 .pdf-thumbnail { position: relative; width: 100%; height: 100%; display: grid; place-items: center; overflow: hidden; }
 .pdf-thumbnail canvas { width: 100%; min-height: 100%; display: block; object-fit: cover; object-position: top; opacity: 0; transition: opacity .15s; }
 .pdf-thumbnail.is-ready canvas { opacity: 1; }
@@ -383,9 +385,17 @@ button:disabled { cursor: not-allowed; }
 .attachment-viewer { position: fixed; inset: 0; z-index: 120; display: grid; place-items: center; padding: 14px; background: rgb(4 15 26 / 88%); }
 .attachment-viewer-panel { width: min(1100px, 100%); height: min(900px, 100%); display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; border-radius: 12px; background: #101820; box-shadow: 0 20px 60px rgb(0 0 0 / 45%); }
 .attachment-viewer-panel > header { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 11px 10px 16px; color: #fff; background: #17232e; }
-.attachment-viewer-panel > header strong { min-width: 0; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-viewer-title { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.attachment-viewer-title strong { min-width: 0; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-viewer-title span { color: #9fb0bf; font-size: 10px; }
+.attachment-viewer-actions { display: flex; align-items: center; gap: 7px; }
+.viewer-download { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0 10px; border-radius: 8px; color: #fff; background: rgb(255 255 255 / 14%); font-size: 11px; text-decoration: none; }
+.viewer-download svg { width: 15px; height: 15px; }
 .attachment-viewer-panel > header button { flex: 0 0 auto; color: #fff; background: rgb(255 255 255 / 14%); }
-.attachment-viewer-content { min-width: 0; min-height: 0; display: grid; place-items: center; overflow: auto; }
+.attachment-viewer-content { position: relative; min-width: 0; min-height: 0; display: grid; place-items: center; overflow: auto; }
+.viewer-nav { position: absolute; top: 50%; z-index: 2; color: #fff; background: rgb(10 25 38 / 72%); transform: translateY(-50%); }
+.viewer-nav.previous { left: 12px; }
+.viewer-nav.next { right: 12px; }
 .attachment-viewer-content img, .attachment-viewer-content video { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
 .attachment-viewer-content audio { width: min(560px, calc(100% - 28px)); }
 .attachment-viewer-content iframe { width: 100%; height: 100%; border: 0; background: #fff; }
@@ -395,6 +405,11 @@ button.attachment-name:hover { color: #0b2c4d; background: #f7fbff; }
 button.attachment-name:focus-visible { outline: 2px solid #ff7a00; outline-offset: -2px; }
 .attachment-actions { position: absolute; top: 6px; right: 6px; z-index: 1; display: flex; gap: 5px; }
 .attachment-actions button { box-shadow: 0 2px 7px rgb(11 44 77 / 18%); }
+.attachment-menu { position: absolute; top: 29px; right: 0; width: 145px; display: flex; flex-direction: column; overflow: hidden; border: 1px solid #dce5ec; border-radius: 8px; background: #fff; box-shadow: 0 8px 24px rgb(11 44 77 / 18%); }
+.attachment-menu :is(a, button) { width: 100%; min-height: 32px; display: flex; align-items: center; gap: 7px; padding: 7px 10px; border: 0; border-radius: 0; color: #344d63; background: #fff; box-shadow: none; font-size: 10px; text-align: left; text-decoration: none; cursor: pointer; }
+.attachment-menu :is(a, button):hover { background: #f3f7fa; }
+.attachment-menu .delete { color: #b74343; }
+.attachment-menu svg { width: 14px; height: 14px; }
 .attachment-rename { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px; padding: 7px; }
 .attachment-rename input { height: 28px; font-size: 11px; }
 .attachments-empty { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 58px; border: 1px dashed #d8e2e9; border-radius: 8px; color: #8b9aa7; font-size: 9px; }
@@ -697,6 +712,9 @@ button.attachment-name:focus-visible { outline: 2px solid #ff7a00; outline-offse
 .production-modal legend { font-weight: 600; margin-bottom: 7px; }
 .production-modal a { color: #255a89; text-decoration: underline; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
+  .attachments-heading { align-items: flex-start; flex-direction: column; }
+  .attachments-heading > .attachments-heading-actions { width: 100%; flex-wrap: wrap; }
+  .viewer-nav { display: none; }
   .production-layout { display: block; }
   .production-nav { width: 100%; flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 8px; }
   .production-nav .nav-link { width: auto; flex: 0 0 auto; white-space: nowrap; }

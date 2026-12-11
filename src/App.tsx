@@ -41,6 +41,7 @@ export default function App() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [deletedAttachmentIds, setDeletedAttachmentIds] = useState<string[]>([]);
+  const [renamedAttachments, setRenamedAttachments] = useState<Record<string, { name: string; expectedName: string }>>({});
   const [confidentialChanges, setConfidentialChanges] = useState<ConfidentialChanges | null>(null);
   const [modal, setModal] = useState<"create" | "detail" | "plan" | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -146,7 +147,7 @@ export default function App() {
     const onPopState = () => {
       const objectId = objectIdFromPath(window.location.pathname);
       if (objectId) void openProject(objectId, false);
-      else { setScreen(screenFromPath(window.location.pathname)); setModal(null); setDetail(null); setPendingFiles([]); setDeletedAttachmentIds([]); }
+      else { setScreen(screenFromPath(window.location.pathname)); setModal(null); setDetail(null); setPendingFiles([]); setDeletedAttachmentIds([]); setRenamedAttachments({}); }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -201,11 +202,11 @@ export default function App() {
     await perform(async () => {
       const [project, files] = await Promise.all([api.project(id), api.attachments(id)]);
       if (updateHistory) window.history.pushState({ objectOverlay: true }, "", `/objects/${id}`);
-      setConfidentialChanges(null); setPendingFiles([]); setDeletedAttachmentIds([]); setDetail(project); setAttachments(files); setModal("detail");
+      setConfidentialChanges(null); setPendingFiles([]); setDeletedAttachmentIds([]); setRenamedAttachments({}); setDetail(project); setAttachments(files); setModal("detail");
     });
   }
   function closeProject() {
-    setModal(null); setDetail(null); setConfidentialChanges(null); setPendingFiles([]); setDeletedAttachmentIds([]);
+    setModal(null); setDetail(null); setConfidentialChanges(null); setPendingFiles([]); setDeletedAttachmentIds([]); setRenamedAttachments({});
     if (objectIdFromPath(window.location.pathname)) {
       if (window.history.state?.objectOverlay) window.history.back();
       else { window.history.replaceState(null, "", paths.schedule); setScreen("schedule"); }
@@ -253,12 +254,15 @@ export default function App() {
         }
         if (Object.keys(changes).length) await api.updateProject(detail.project.id, changes);
         if (confidentialChanges?.values) await api.saveConfidential(detail.project.id, confidentialChanges.values);
+        for (const [attachmentId, rename] of Object.entries(renamedAttachments)) {
+          if (!deletedAttachmentIds.includes(attachmentId)) await api.updateAttachment(detail.project.id, attachmentId, rename.name, rename.expectedName);
+        }
         for (const attachmentId of deletedAttachmentIds) await api.deleteAttachment(detail.project.id, attachmentId);
         for (const attachmentId of confidentialChanges?.deletedAttachmentIds ?? []) await api.deleteConfidentialAttachment(detail.project.id, attachmentId);
         failed = await uploadFiles(detail.project.id, pendingFiles);
         if (confidentialChanges?.files.length) confidentialFailed = await uploadFiles(detail.project.id, confidentialChanges.files, api.uploadConfidential);
       } catch (error) {
-        if (error instanceof ApiError && (error.status === 404 || (error.status === 403 && (pendingFiles.length || deletedAttachmentIds.length || confidentialChanges?.values || confidentialChanges?.files.length || confidentialChanges?.deletedAttachmentIds.length)))) {
+        if (error instanceof ApiError && (error.status === 404 || (error.status === 403 && (pendingFiles.length || deletedAttachmentIds.length || Object.keys(renamedAttachments).length || confidentialChanges?.values || confidentialChanges?.files.length || confidentialChanges?.deletedAttachmentIds.length)))) {
           closeProject();
           await refreshProjects(user, true);
           setConnectionError("Об’єкт архівовано під час редагування. Незбережені зміни скинуто.");
@@ -338,8 +342,8 @@ export default function App() {
       {modal === "detail" && detail && <><DialogHeader><DialogTitle>{detail.project.name}</DialogTitle><DialogDescription>{statuses[detail.status]}</DialogDescription></DialogHeader><div className="form-stack">
         <ProductionProjectForm key={`${detail.project.id}-${detail.project.updatedAt}`} formId="project-detail-form" showActions={false} initial={detail.project} editable={canEdit} managerName={detail.managerName} workTypeName={detail.workTypeName} isManager={manager} isAdmin={admin} workTypes={data.workTypes} managers={data.users} onSave={saveProject} />
         <div className="production-detail-grid"><div><span>Підтвердження</span><strong>{detail.project.confirmedAt ? "100%" : "Попередньо"}</strong></div><div><span>Телефон менеджера</span><strong>{detail.managerPhone || "Не вказано"}</strong></div><div><span>Планові дати</span><strong>{period(detail.project.plannedStart, detail.project.plannedEnd)}</strong></div><div><span>Бригада</span><strong>{detail.team.length ? detail.team.map((person) => <span className="project-team-contact" key={person.id}>{person.name}{person.responsible ? " (відповідальний)" : ""} · {person.phone || "Телефон не вказано"}</span>) : "Не призначена"}</strong></div><div><span>Автомобілі</span><strong>{detail.vehicles.map((vehicle) => `${vehicle.name} (${vehicle.registration})`).join(", ") || "Не призначені"}</strong></div>{detail.project.archivedAt && <div><span>Архівовано</span><strong>{formatDateTime(detail.project.archivedAt)}</strong></div>}</div>
-        <ProjectAttachments attachments={attachments} projectId={detail.project.id} canAdd={canEdit} canDelete={(file) => canEdit && (admin || file.uploaderId === user.id)} busy={busy || uploading} attachmentUrl={api.attachmentUrl} onUpload={async () => undefined} onRename={async (file, name) => { await perform(async () => { await api.updateAttachment(detail.project.id, file.id, name, file.name); await refreshAfterWrite("Файл перейменовано.", () => refreshDetail(detail.project.id)); }); }} onDelete={async () => undefined} pendingFiles={canEdit ? pendingFiles : undefined} onPendingFilesChange={canEdit ? setPendingFiles : undefined} pendingDeleteIds={canEdit ? deletedAttachmentIds : undefined} onPendingDeleteChange={canEdit ? setDeletedAttachmentIds : undefined} />
-        {detail.confidential && <ProjectConfidential key={`${detail.project.id}-${detail.confidential.updatedAt ?? "empty"}-${detail.confidential.attachments.map((file) => file.id).join("-")}`} projectId={detail.project.id} information={detail.confidential} busy={busy || uploading} attachmentUrl={api.confidentialAttachmentUrl} onChanges={setConfidentialChanges} />}
+        <ProjectAttachments attachments={attachments} projectId={detail.project.id} canAdd={canEdit} canDelete={(file) => canEdit && (admin || file.uploaderId === user.id)} busy={busy || uploading} attachmentUrl={api.attachmentUrl} archiveUrl={api.attachmentsArchiveUrl} onUpload={async () => undefined} onRename={async (file, name) => setRenamedAttachments((current) => { const next = { ...current }; if (name === file.name) delete next[file.id]; else next[file.id] = { name, expectedName: file.name }; return next; })} onDelete={async () => undefined} pendingFiles={canEdit ? pendingFiles : undefined} onPendingFilesChange={canEdit ? setPendingFiles : undefined} pendingDeleteIds={canEdit ? deletedAttachmentIds : undefined} onPendingDeleteChange={canEdit ? setDeletedAttachmentIds : undefined} />
+        {detail.confidential && <ProjectConfidential key={`${detail.project.id}-${detail.confidential.updatedAt ?? "empty"}-${detail.confidential.attachments.map((file) => file.id).join("-")}`} projectId={detail.project.id} information={detail.confidential} busy={busy || uploading} attachmentUrl={api.confidentialAttachmentUrl} archiveUrl={api.confidentialAttachmentsArchiveUrl} onChanges={setConfidentialChanges} />}
         {canEdit && <label><input type="checkbox" checked={Boolean(detail.project.confirmedAt)} disabled={Boolean(detail.project.confirmedAt) || busy} onChange={() => setConfirming(true)} /> Підтвердити об’єкт</label>}
         <div className="production-actions project-detail-actions">{canPlan && !detail.project.archivedAt && <Button variant="outline" onClick={() => setModal("plan")}>Планувати</Button>}{!detail.project.archivedAt && (admin || head || (manager && detail.project.managerId === user.id)) && <Button variant="destructive" disabled={busy} onClick={() => { if (window.confirm("Архівувати об’єкт? Відновлення недоступне.")) void perform(async () => { await api.archiveProject(detail.project.id); setModal(null); await refreshAfterWrite("Об’єкт архівовано.", () => refreshProjects(user, true)); }); }}>Архівувати</Button>}{canPlan && detail.project.plannedStart && <Button variant="outline" disabled={busy} onClick={() => { if (window.confirm("Зняти об’єкт із планування?")) void perform(async () => { await api.removePlan(detail.project.id); await refreshDetail(detail.project.id); await refreshProjects(user); }); }}>Зняти з планування</Button>}{canEdit && <Button className="project-detail-save" type="submit" form="project-detail-form" disabled={busy || uploading || confidentialChanges?.valid === false}>Зберегти</Button>}</div>
       </div></>}
