@@ -241,8 +241,10 @@ export default function App() {
       if (confidential?.files.length) confidentialFailed = await uploadFiles(project.id, confidential.files, api.uploadConfidential);
     }
     if (modal === "detail" && detail) {
-      await refreshAfterWrite("Зміни збережено.", async () => { await Promise.all([refreshDetail(detail.project.id), refreshProjects(user)]); });
+      const projectId = detail.project.id;
+      await refreshAfterWrite("Зміни збережено.", async () => { await Promise.all([refreshDetail(projectId), refreshProjects(user)]); });
       setConfidentialChanges(null);
+      setModal("detail");
       if (confidentialFailed.length) setConnectionError(`Дані збережено, але не вдалося завантажити конфіденційні файли: ${confidentialFailed.join(", ")}.`);
       return;
     }
@@ -298,7 +300,7 @@ export default function App() {
     <Dialog open={modal !== null} onOpenChange={(open) => { if (!open && !uploading) setModal(null); }}><DialogContent className="modal-content production-modal">
       {connectionError && <p className="form-error" role="alert">{connectionError}</p>}
       {modal === "create" && <><DialogHeader><DialogTitle>Новий об’єкт</DialogTitle><DialogDescription>Об’єкт одразу стане доступним керівнику виробництва.</DialogDescription></DialogHeader><ProductionProjectForm initialDates={createDates} workTypes={data.workTypes} managers={data.users} isAdmin={admin} isManager={manager} onSave={saveProject} onCancel={() => setModal(null)} /></>}
-      {modal === "plan" && detail && <><DialogHeader><DialogTitle>Планування об’єкта</DialogTitle><DialogDescription>{detail.project.name}</DialogDescription></DialogHeader><ProductionPlanForm key={detail.project.id} detail={detail} employees={data.employees} vehicles={data.vehicles} onSaved={async (files) => { const failed = await uploadFiles(detail.project.id, files); setModal(null); await refreshAfterWrite("План збережено.", () => refreshProjects(user)); reportFailedUploads(failed); }} onCancel={() => setModal("detail")} /></>}
+      {modal === "plan" && detail && <><DialogHeader><DialogTitle>Планування об’єкта</DialogTitle><DialogDescription>{detail.project.name}</DialogDescription></DialogHeader><ProductionPlanForm key={detail.project.id} detail={detail} employees={data.employees} vehicles={data.vehicles} onSaved={async () => { setModal(null); await refreshAfterWrite("План збережено.", () => refreshProjects(user)); }} /></>}
       {modal === "detail" && detail && <><DialogHeader><DialogTitle>{detail.project.name}</DialogTitle><DialogDescription>{statuses[detail.status]}</DialogDescription></DialogHeader><div className="form-stack">
         <ProductionProjectForm key={`${detail.project.id}-${detail.project.updatedAt}`} formId="project-detail-form" showActions={false} initial={detail.project} editable={canEdit} managerName={detail.managerName} workTypeName={detail.workTypeName} isManager={manager} isAdmin={admin} workTypes={data.workTypes} managers={data.users} onSave={saveProject} />
         <div className="production-detail-grid"><div><span>Підтвердження</span><strong>{detail.project.confirmedAt ? "100%" : "Попередньо"}</strong></div><div><span>Телефон менеджера</span><strong>{detail.managerPhone || "Не вказано"}</strong></div><div><span>Планові дати</span><strong>{period(detail.project.plannedStart, detail.project.plannedEnd)}</strong></div><div><span>Бригада</span><strong>{detail.team.length ? detail.team.map((person) => <span className="project-team-contact" key={person.id}>{person.name}{person.responsible ? " (відповідальний)" : ""} · {person.phone || "Телефон не вказано"}</span>) : "Не призначена"}</strong></div><div><span>Автомобілі</span><strong>{detail.vehicles.map((vehicle) => `${vehicle.name} (${vehicle.registration})`).join(", ") || "Не призначені"}</strong></div>{detail.project.archivedAt && <div><span>Архівовано</span><strong>{formatDateTime(detail.project.archivedAt)}</strong></div>}</div>
