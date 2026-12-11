@@ -12,11 +12,11 @@ import { and, eq, gt, inArray, isNull, isNotNull, lte, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { z } from "zod";
-import sharp from "sharp";
 import { ZipArchive } from "archiver";
 import { assignments, attachments, audit, confidentialAttachments, notificationBatches, notifications, projectConfidential, projects, projectVehicles, sessions, storageDeletionJobs, telegramAttachmentDeliveries, telegramDeliveries, telegramLinks, telegramLinkTokens, users, vehicles, workTypes, type NotificationPayload } from "./schema.js";
 import { telegramDeliveryIsTerminal, telegramMessage } from "./telegram.js";
 import { confidentialAccess } from "./confidential-access.js";
+import { attachmentDerivativePaths, processAttachmentDerivatives, removeAttachmentDerivatives } from "./attachment-processing.js";
 
 const logFile = resolve(process.env.LOG_FILE || "logs/gis-api.log");
 if (process.env.NODE_ENV !== "production") {
@@ -87,13 +87,11 @@ const bucket = process.env.S3_BUCKET;
 const storage = bucket ? new S3Client({ region: process.env.AWS_REGION || "us-east-1", endpoint: process.env.S3_ENDPOINT || undefined, forcePathStyle: true }) : null;
 const attachmentDir = resolve(process.env.ATTACHMENTS_DIR || ".local/attachments");
 const pendingDir = resolve(attachmentDir, ".pending");
-const thumbnailDir = resolve(attachmentDir, ".thumbnails");
 function localAttachmentPath(key: string) {
   const match = /^local\/([0-9a-f-]{36})\/([0-9a-f-]{36})$/i.exec(key);
   if (!match) throw new Error("Некоректний ключ вкладення");
   return resolve(attachmentDir, match[1], match[2]);
 }
-const attachmentThumbnailPath = (id: string) => resolve(thumbnailDir, `${id}.webp`);
 async function storedAttachmentStream(key: string) {
   if (key.startsWith("local/")) return createReadStream(localAttachmentPath(key));
   if (!storage || !bucket) throw new Error("Сховище вкладень недоступне");
@@ -134,19 +132,6 @@ async function sendAttachmentArchive(reply: FastifyReply, projectName: string, i
   })();
   return reply.send(archive);
 }
-async function ensureAttachmentThumbnail(item: { id: string; storageKey: string; contentType: string }) {
-  const path = attachmentThumbnailPath(item.id);
-  try { await stat(path); return path; } catch { /* generate below */ }
-  await mkdir(thumbnailDir, { recursive: true, mode: 0o700 });
-  const pending = `${path}.${randomUUID()}.part`;
-  try {
-    await pipeline(await storedAttachmentStream(item.storageKey), sharp().rotate().resize({ width: 480, height: 360, fit: "inside", withoutEnlargement: true }).webp({ quality: 72 }), createWriteStream(pending, { flags: "wx", mode: 0o600 }));
-    await rename(pending, path);
-    return path;
-  } finally {
-    await rm(pending, { force: true });
-  }
-}
 async function deleteStoredAttachment(key: string) {
   if (key.startsWith("local/")) await rm(localAttachmentPath(key), { force: true });
   else if (storage && bucket) await storage.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
@@ -165,6 +150,43 @@ const telegramWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
 const uploadingProjects = new Map<string, number>();
 let activeUploads = 0;
 let reservedUploadBytes = 0;
+type DerivativeItem = { id: string; storageKey: string; contentType: string };
+let attachmentProcessingTask: Promise<void> | undefined;
+async function derivativesMissing(item: DerivativeItem) {
+  const paths = attachmentDerivativePaths(attachmentDir, item.id);
+  const present = async (path: string) => stat(path).then(() => true, () => false);
+  if (item.contentType.startsWith("image/")) return !await present(paths.thumbnail) || !await present(paths.imagePreview);
+  if (item.contentType.startsWith("video/")) return !await present(paths.thumbnail) || !await present(paths.videoPreview);
+  if (item.contentType.toLowerCase() === "application/pdf") return !await present(paths.thumbnail);
+  return false;
+}
+async function processStoredAttachment(item: DerivativeItem) {
+  if (!await derivativesMissing(item)) return;
+  if (item.storageKey.startsWith("local/")) {
+    await processAttachmentDerivatives(attachmentDir, { id: item.id, contentType: item.contentType, sourcePath: localAttachmentPath(item.storageKey) });
+    return;
+  }
+  await mkdir(pendingDir, { recursive: true, mode: 0o700 });
+  const sourcePath = resolve(pendingDir, `${item.id}.${randomUUID()}.source`);
+  try {
+    await pipeline(await storedAttachmentStream(item.storageKey), createWriteStream(sourcePath, { flags: "wx", mode: 0o600 }));
+    await processAttachmentDerivatives(attachmentDir, { id: item.id, contentType: item.contentType, sourcePath });
+  } finally { await rm(sourcePath, { force: true }); }
+}
+function scheduleAttachmentProcessing() {
+  if (attachmentProcessingTask) return attachmentProcessingTask;
+  attachmentProcessingTask = (async () => {
+    const [regular, confidential] = await Promise.all([
+      db.select({ id: attachments.id, storageKey: attachments.storageKey, contentType: attachments.contentType }).from(attachments).where(isNull(attachments.deletedAt)),
+      db.select({ id: confidentialAttachments.id, storageKey: confidentialAttachments.storageKey, contentType: confidentialAttachments.contentType }).from(confidentialAttachments).where(isNull(confidentialAttachments.deletedAt)),
+    ]);
+    for (const item of [...regular, ...confidential]) {
+      try { await processStoredAttachment(item); }
+      catch (error) { app.log.error({ attachmentId: item.id, error: error instanceof Error ? error.message : "unknown" }, "Не вдалося створити оптимізовану версію вкладення"); }
+    }
+  })().finally(() => { attachmentProcessingTask = undefined; });
+  return attachmentProcessingTask;
+}
 
 app.get("/api/health", async (_request, reply) => {
   try {
@@ -715,7 +737,7 @@ app.delete("/api/archive/:id", async (request, reply) => {
     return purgeArchivedProjects(tx, [params.data.id]);
   });
   if (!removed.projectIds.length) return reply.code(404).send({ error: "Архівний об’єкт не знайдено." });
-  for (const id of removed.attachmentIds) void rm(attachmentThumbnailPath(id), { force: true });
+  for (const id of removed.attachmentIds) void removeAttachmentDerivatives(attachmentDir, id);
   void scheduleCleanup();
   return { removed: 1 };
 });
@@ -727,7 +749,7 @@ app.delete("/api/archive", async (request, reply) => {
     if (await sessionStillValid(tx, request.cookies[sessionCookie], actor) !== "ok") throw new SessionExpired();
     return purgeArchivedProjects(tx);
   });
-  for (const id of removed.attachmentIds) void rm(attachmentThumbnailPath(id), { force: true });
+  for (const id of removed.attachmentIds) void removeAttachmentDerivatives(attachmentDir, id);
   if (removed.projectIds.length) void scheduleCleanup();
   return { removed: removed.projectIds.length };
 });
@@ -1071,6 +1093,7 @@ app.post("/api/projects/:id/attachments", async (request, reply) => {
       }
       return item;
     });
+    void scheduleAttachmentProcessing();
     return reply.code(201).send({ id: attachment.id, projectId: attachment.projectId, uploaderId: attachment.uploaderId, name: attachment.name, contentType: attachment.contentType, size: attachment.size, createdAt: attachment.createdAt });
   } catch (error) {
     try {
@@ -1112,6 +1135,19 @@ function byteRange(value: string | undefined, size: number) {
   }
   return { start, end };
 }
+async function sendLocalMedia(request: { headers: { range?: string; "if-none-match"?: string } }, reply: FastifyReply, path: string, contentType: string, etag: string) {
+  let info;
+  try { info = await stat(path); }
+  catch { return reply.code(404).header("Retry-After", "2").send({ error: "Оптимізована версія ще обробляється." }); }
+  reply.header("Content-Type", contentType).header("Content-Length", info.size).header("X-Content-Type-Options", "nosniff").header("Cache-Control", "private, max-age=300").header("ETag", etag);
+  if (contentType.startsWith("video/")) reply.header("Accept-Ranges", "bytes");
+  if (request.headers["if-none-match"] === etag && !request.headers.range) return reply.code(304).send();
+  if (!contentType.startsWith("video/")) return reply.send(createReadStream(path));
+  const range = byteRange(request.headers.range, info.size);
+  if (range === null) return reply.code(416).header("Content-Range", `bytes */${info.size}`).send();
+  if (range) reply.code(206).header("Content-Range", `bytes ${range.start}-${range.end}/${info.size}`).header("Content-Length", range.end - range.start + 1);
+  return reply.send(createReadStream(path, range ? { start: range.start, end: range.end } : undefined));
+}
 app.get("/api/projects/:id/attachments/:attachmentId/thumbnail", async (request, reply) => {
   const actor = await currentUser(request.cookies[sessionCookie]);
   if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
@@ -1120,13 +1156,20 @@ app.get("/api/projects/:id/attachments/:attachmentId/thumbnail", async (request,
   if (!await attachmentAccess(params.data.id, actor, false)) return reply.code(403).send({ error: "Недостатньо прав." });
   const [item] = await db.select().from(attachments).where(and(eq(attachments.id, params.data.attachmentId), eq(attachments.projectId, params.data.id), isNull(attachments.deletedAt)));
   if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
-  if (!item.contentType.startsWith("image/")) return reply.code(404).send({ error: "Попередній перегляд недоступний." });
-  const etag = `"thumbnail-${item.id}"`;
-  reply.header("Cache-Control", "private, max-age=300").header("ETag", etag);
-  if (request.headers["if-none-match"] === etag) return reply.code(304).send();
-  const path = await ensureAttachmentThumbnail(item);
-  const info = await stat(path);
-  return reply.header("Content-Type", "image/webp").header("Content-Length", info.size).send(createReadStream(path));
+  if (!item.contentType.startsWith("image/") && !item.contentType.startsWith("video/") && item.contentType.toLowerCase() !== "application/pdf") return reply.code(404).send({ error: "Попередній перегляд недоступний." });
+  return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).thumbnail, "image/webp", `"thumbnail-${item.id}"`);
+});
+app.get("/api/projects/:id/attachments/:attachmentId/preview", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const params = attachmentParams.safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ error: "Некоректний ідентифікатор." });
+  if (!await attachmentAccess(params.data.id, actor, false)) return reply.code(403).send({ error: "Недостатньо прав." });
+  const [item] = await db.select().from(attachments).where(and(eq(attachments.id, params.data.attachmentId), eq(attachments.projectId, params.data.id), isNull(attachments.deletedAt)));
+  if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
+  if (item.contentType.startsWith("image/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).imagePreview, "image/webp", `"image-preview-${item.id}"`);
+  if (item.contentType.startsWith("video/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).videoPreview, "video/mp4", `"video-preview-${item.id}"`);
+  return reply.code(404).send({ error: "Оптимізована версія недоступна." });
 });
 app.get("/api/projects/:id/attachments-download", async (request, reply) => {
   const actor = await currentUser(request.cookies[sessionCookie]);
@@ -1209,7 +1252,7 @@ app.delete("/api/projects/:id/attachments/:attachmentId", async (request, reply)
   if (item === "changed" || item === "unauthorized") return reply.code(item === "changed" ? 409 : 401).send({ error: item === "changed" ? "Права змінилися. Оновіть дані та повторіть дію." : "Сесію завершено." });
   if (item === null) return reply.code(404).send({ error: "Файл не знайдено." });
   if (item === false) return reply.code(403).send({ error: "Можна видалити лише власний файл." });
-  void rm(attachmentThumbnailPath(item.id), { force: true });
+  void removeAttachmentDerivatives(attachmentDir, item.id);
   void scheduleCleanup();
   return { ok: true };
 });
@@ -1286,6 +1329,7 @@ app.post("/api/projects/:id/confidential/attachments", async (request, reply) =>
       await tx.insert(audit).values({ actorId: actor.id, entityType: "confidential_attachment", entityId: created.id, action: "CREATE" });
       return created;
     });
+    void scheduleAttachmentProcessing();
     return reply.code(201).send({ id: item.id, projectId: item.projectId, uploaderId: item.uploaderId, name: item.name, contentType: item.contentType, size: item.size, createdAt: item.createdAt });
   } catch (error) {
     await rm(pendingPath, { force: true }).catch(() => undefined);
@@ -1309,9 +1353,22 @@ app.get("/api/projects/:id/confidential/attachments/:attachmentId/thumbnail", as
   const permission = await db.transaction((tx) => confidentialProjectAccess(tx, params.data.id, actor.id));
   if (!permission.canView) return reply.code(403).send({ error: "Недостатньо прав." });
   const [item] = await db.select().from(confidentialAttachments).where(and(eq(confidentialAttachments.id, params.data.attachmentId), eq(confidentialAttachments.projectId, params.data.id), isNull(confidentialAttachments.deletedAt)));
-  if (!item?.contentType.startsWith("image/")) return reply.code(404).send({ error: "Попередній перегляд недоступний." });
-  const path = await ensureAttachmentThumbnail(item), info = await stat(path);
-  return reply.header("Content-Type", "image/webp").header("Content-Length", info.size).header("Cache-Control", "private, max-age=300").send(createReadStream(path));
+  if (!item || (!item.contentType.startsWith("image/") && !item.contentType.startsWith("video/") && item.contentType.toLowerCase() !== "application/pdf")) return reply.code(404).send({ error: "Попередній перегляд недоступний." });
+  return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).thumbnail, "image/webp", `"confidential-thumbnail-${item.id}"`);
+});
+
+app.get("/api/projects/:id/confidential/attachments/:attachmentId/preview", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const params = attachmentParams.safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ error: "Некоректний ідентифікатор." });
+  const permission = await db.transaction((tx) => confidentialProjectAccess(tx, params.data.id, actor.id));
+  if (!permission.canView) return reply.code(403).send({ error: "Недостатньо прав." });
+  const [item] = await db.select().from(confidentialAttachments).where(and(eq(confidentialAttachments.id, params.data.attachmentId), eq(confidentialAttachments.projectId, params.data.id), isNull(confidentialAttachments.deletedAt)));
+  if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
+  if (item.contentType.startsWith("image/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).imagePreview, "image/webp", `"confidential-image-preview-${item.id}"`);
+  if (item.contentType.startsWith("video/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).videoPreview, "video/mp4", `"confidential-video-preview-${item.id}"`);
+  return reply.code(404).send({ error: "Оптимізована версія недоступна." });
 });
 
 app.get("/api/projects/:id/confidential/attachments-download", async (request, reply) => {
@@ -1342,8 +1399,17 @@ app.get("/api/projects/:id/confidential/attachments/:attachmentId", async (reque
   if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
   const safeType = item.contentType.toLowerCase(), contentType = safeType === "application/pdf" || /^(image|video|audio|text)\//.test(safeType) ? safeType : "application/octet-stream";
   const disposition = (request.query as { download?: string }).download === "1" || contentType === "application/octet-stream" ? "attachment" : "inline";
-  reply.header("Content-Type", contentType).header("X-Content-Type-Options", "nosniff").header("Content-Disposition", `${disposition}; filename*=UTF-8''${encodeURIComponent(item.name)}`).header("Cache-Control", "private, max-age=300");
-  return reply.send(await storedAttachmentStream(item.storageKey));
+  const etag = `"confidential-attachment-${item.id}"`;
+  reply.header("Content-Type", contentType).header("X-Content-Type-Options", "nosniff").header("Content-Disposition", `${disposition}; filename*=UTF-8''${encodeURIComponent(item.name)}`).header("Accept-Ranges", "bytes").header("Cache-Control", "private, max-age=300").header("ETag", etag);
+  if (request.headers["if-none-match"] === etag && !request.headers.range) return reply.code(304).send();
+  const range = byteRange(request.headers.range, item.size);
+  if (range === null) return reply.code(416).header("Content-Range", `bytes */${item.size}`).send();
+  if (range) reply.code(206).header("Content-Range", `bytes ${range.start}-${range.end}/${item.size}`).header("Content-Length", range.end - range.start + 1);
+  else reply.header("Content-Length", item.size);
+  if (item.storageKey.startsWith("local/")) return reply.send(createReadStream(localAttachmentPath(item.storageKey), range ? { start: range.start, end: range.end } : undefined));
+  if (!storage || !bucket) return reply.code(503).send({ error: "Попереднє сховище файлів не налаштовано." });
+  const object = await storage.send(new GetObjectCommand({ Bucket: bucket, Key: item.storageKey, Range: range ? `bytes=${range.start}-${range.end}` : undefined }));
+  return reply.send(object.Body);
 });
 
 app.delete("/api/projects/:id/confidential/attachments/:attachmentId", async (request, reply) => {
@@ -1364,7 +1430,7 @@ app.delete("/api/projects/:id/confidential/attachments/:attachmentId", async (re
   });
   if (item === false) return reply.code(403).send({ error: "Недостатньо прав." });
   if (item === null) return reply.code(404).send({ error: "Файл не знайдено." });
-  void rm(attachmentThumbnailPath(item.id), { force: true }); void scheduleCleanup();
+  void removeAttachmentDerivatives(attachmentDir, item.id); void scheduleCleanup();
   return { ok: true };
 });
 
@@ -1582,9 +1648,11 @@ const cleanupTimer = setInterval(() => {
   void pool.query("delete from sessions where created_at <= now() - interval '365 days'").catch(() => app.log.error("Не вдалося очистити прострочені сесії"));
   void pool.query("delete from telegram_link_tokens where expires_at < now() - interval '1 day' or used_at < now() - interval '1 day'").catch(() => app.log.error("Не вдалося очистити токени Telegram"));
 }, 60_000);
+const attachmentProcessingTimer = setInterval(() => { void scheduleAttachmentProcessing(); }, 5 * 60_000);
 const telegramTimer = setInterval(() => { void deliverTelegramNotifications(); }, 5_000);
-app.addHook("onClose", async () => { clearInterval(cleanupTimer); clearInterval(telegramTimer); await cleanupTask; await telegramDeliveryTask; storage?.destroy(); await pool.end(); });
+app.addHook("onClose", async () => { clearInterval(cleanupTimer); clearInterval(attachmentProcessingTimer); clearInterval(telegramTimer); await cleanupTask; await attachmentProcessingTask; await telegramDeliveryTask; storage?.destroy(); await pool.end(); });
 void scheduleCleanup();
+void scheduleAttachmentProcessing();
 void deliverTelegramNotifications();
 async function shutdown(signal: string) {
   app.log.info({ signal }, "Зупинка сервера");

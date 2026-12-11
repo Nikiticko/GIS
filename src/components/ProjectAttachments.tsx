@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronLeft, ChevronRight, Download, Ellipsis, File, FileArchive, FileImage, FileText, Pencil, Trash2, Upload, X } from "lucide-react";
 import { type Attachment } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FileSelection } from "@/components/FileSelection";
-import { PdfThumbnail } from "@/components/PdfThumbnail";
 
 function fileIcon(contentType: string) {
   if (contentType.startsWith("image/")) return FileImage;
@@ -51,10 +50,10 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
   const [preparing, setPreparing] = useState(false);
   const [downloadError, setDownloadError] = useState("");
   const touchStart = useRef<number | null>(null);
-  const visibleAttachments = pendingDeleteIds ? attachments.filter((attachment) => !pendingDeleteIds.includes(attachment.id)) : attachments;
+  const visibleAttachments = useMemo(() => pendingDeleteIds ? attachments.filter((attachment) => !pendingDeleteIds.includes(attachment.id)) : attachments, [attachments, pendingDeleteIds]);
   const previewItems = useMemo(() => [
-    ...visibleAttachments.map((attachment) => ({ id: attachment.id, name: attachment.name, contentType: attachment.contentType, url: attachmentUrl(projectId, attachment.id), saved: true })),
-    ...(pendingFiles ?? []).map(({ id, file }) => ({ id, name: file.name, contentType: file.type, url: URL.createObjectURL(file), saved: false })),
+    ...visibleAttachments.map((attachment) => { const url = attachmentUrl(projectId, attachment.id); return { id: attachment.id, name: attachment.name, contentType: attachment.contentType, url, thumbnailUrl: `${url}/thumbnail`, saved: true }; }),
+    ...(pendingFiles ?? []).map(({ id, file }) => { const url = URL.createObjectURL(file); return { id, name: file.name, contentType: file.type, url, thumbnailUrl: url, saved: false }; }),
   ], [visibleAttachments, pendingFiles, attachmentUrl, projectId]);
   useEffect(() => () => { for (const item of previewItems) if (!item.saved) URL.revokeObjectURL(item.url); }, [previewItems]);
   const previewIndex = activeAttachmentId ? previewItems.findIndex((item) => item.id === activeAttachmentId) : -1;
@@ -77,6 +76,17 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
     return () => { document.body.style.overflow = overflow; window.removeEventListener("keydown", keydown, true); };
   }, [preview, previewItems.length]);
   const previewUrl = preview?.url ?? "";
+  useEffect(() => {
+    if (!preview || previewIndex < 0 || previewItems.length < 2) return;
+    const controllers: AbortController[] = [];
+    for (const offset of [-1, 1]) {
+      const item = previewItems[(previewIndex + offset + previewItems.length) % previewItems.length];
+      if (!item.saved || !item.contentType.startsWith("image/")) continue;
+      const controller = new AbortController(); controllers.push(controller);
+      void fetch(`${item.url}/preview`, { credentials: "same-origin", signal: controller.signal }).catch(() => undefined);
+    }
+    return () => controllers.forEach((controller) => controller.abort());
+  }, [preview?.id, previewIndex, previewItems]);
   const visibleFileCount = visibleAttachments.length + (pendingFiles?.length ?? 0);
   const downloadAll = async () => {
     setPreparing(true); setDownloadError("");
@@ -106,7 +116,7 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
     {preview && createPortal(<div className="attachment-viewer" role="dialog" aria-modal="true" aria-label={`Перегляд ${preview.name}`} onClick={closePreview} onTouchStart={(event) => { const start = event.changedTouches[0]?.clientX; touchStart.current = start !== undefined && start > 25 ? start : null; }} onTouchEnd={(event) => { const end = event.changedTouches[0]?.clientX; if (touchStart.current !== null && end !== undefined && Math.abs(end - touchStart.current) > 50) movePreview(end > touchStart.current ? -1 : 1); touchStart.current = null; }}>
       <div className="attachment-viewer-panel" onClick={(event) => event.stopPropagation()}>
         <header><div className="attachment-viewer-title"><strong title={preview.name}>{preview.name}</strong><span>{previewIndex + 1} з {previewItems.length}</span></div><div className="attachment-viewer-actions">{preview.saved && <a className="viewer-download" href={`${previewUrl}?download=1`}><Download />Завантажити</a>}<Button type="button" variant="secondary" size="icon" aria-label="Закрити перегляд" title="Закрити" onClick={closePreview}><X /></Button></div></header>
-        <div className="attachment-viewer-content">{previewItems.length > 1 && <Button className="viewer-nav previous" type="button" variant="secondary" size="icon" aria-label="Попереднє вкладення" onClick={() => movePreview(-1)}><ChevronLeft /></Button>}{preview.contentType.startsWith("image/") ? <img src={previewUrl} alt={preview.name} /> : preview.contentType.startsWith("video/") ? <video src={previewUrl} controls autoPlay playsInline /> : preview.contentType.startsWith("audio/") ? <audio src={previewUrl} controls autoPlay /> : <iframe src={previewUrl} title={preview.name} />}{previewItems.length > 1 && <Button className="viewer-nav next" type="button" variant="secondary" size="icon" aria-label="Наступне вкладення" onClick={() => movePreview(1)}><ChevronRight /></Button>}</div>
+        <div className="attachment-viewer-content">{previewItems.length > 1 && <Button className="viewer-nav previous" type="button" variant="secondary" size="icon" aria-label="Попереднє вкладення" onClick={() => movePreview(-1)}><ChevronLeft /></Button>}{preview.contentType.startsWith("image/") ? preview.saved ? <ProgressiveImage url={previewUrl} thumbnailUrl={preview.thumbnailUrl} name={preview.name} /> : <img src={previewUrl} alt={preview.name} /> : preview.contentType.startsWith("video/") ? <OptimizedVideo url={previewUrl} saved={preview.saved} /> : preview.contentType.startsWith("audio/") ? <audio src={previewUrl} controls autoPlay /> : <iframe src={previewUrl} title={preview.name} />}{previewItems.length > 1 && <Button className="viewer-nav next" type="button" variant="secondary" size="icon" aria-label="Наступне вкладення" onClick={() => movePreview(1)}><ChevronRight /></Button>}</div>
       </div>
     </div>, document.body)}
   </section>;
@@ -131,10 +141,49 @@ function AttachmentTile({ attachment, url, editable, renameable, busy, onPreview
   };
   return <article className="attachment-item">
     <a className="attachment-preview" href={url} aria-label={`Відкрити ${attachment.name}`} title="Відкрити файл" onClick={(event) => { if (canPreview(attachment.contentType)) { event.preventDefault(); onPreview(); } }}>
-      <div className="attachment-media">{attachment.contentType.startsWith("image/") ? <img src={`${url}/thumbnail`} alt="" loading="lazy" /> : attachment.contentType === "application/pdf" ? <PdfThumbnail url={url} /> : <Icon />}</div>
+      <div className="attachment-media">{attachment.contentType.startsWith("image/") || attachment.contentType.startsWith("video/") || attachment.contentType === "application/pdf" ? <ServerThumbnail url={`${url}/thumbnail`} fallback={<Icon />} /> : <Icon />}</div>
     </a>
     {!editing && (renameable ? <button className="attachment-name" type="button" disabled={busy} title="Перейменувати" onClick={() => setEditing(true)}>{name}</button> : <strong className="attachment-name" title={attachment.name}>{attachment.name}</strong>)}
     {!editing && <div className="attachment-actions" ref={menu}><Button type="button" variant="secondary" size="icon-xs" disabled={busy} aria-label={`Дії з файлом ${attachment.name}`} aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}><Ellipsis /></Button>{menuOpen && <div className="attachment-menu"><a href={`${url}?download=1`} onClick={() => setMenuOpen(false)}><Download />Завантажити</a>{renameable && <button type="button" onClick={() => { setMenuOpen(false); setEditing(true); }}><Pencil />Перейменувати</button>}{editable && <button type="button" className="delete" onClick={() => { setMenuOpen(false); if (window.confirm(`Видалити файл «${attachment.name}»?`)) void onDelete(attachment); }}><Trash2 />Видалити</button>}</div>}</div>}
     {editing && <div className="attachment-rename"><Input aria-label={`Нова назва для ${attachment.name}`} value={name} maxLength={255} autoFocus onChange={(event) => setName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); save(); } else if (event.key === "Escape") { setName(attachment.name); setEditing(false); } }} /><Button type="button" variant="secondary" size="icon-xs" disabled={busy || !name.trim()} aria-label="Зберегти назву" onClick={save}><Check /></Button><Button type="button" variant="ghost" size="icon-xs" disabled={busy} aria-label="Скасувати перейменування" onClick={() => { setName(attachment.name); setEditing(false); }}><X /></Button></div>}
   </article>;
+}
+
+function ServerThumbnail({ url, fallback }: { url: string; fallback: ReactNode }) {
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!failed || attempt >= 5) return;
+    const timer = window.setTimeout(() => { setAttempt((value) => value + 1); setFailed(false); }, 2_000);
+    return () => window.clearTimeout(timer);
+  }, [attempt, failed]);
+  return failed && attempt >= 5 ? fallback : <img src={`${url}?v=${attempt}`} alt="" loading="lazy" onError={() => setFailed(true)} />;
+}
+
+function ProgressiveImage({ url, thumbnailUrl, name }: { url: string; thumbnailUrl: string; name: string }) {
+  const [source, setSource] = useState(thumbnailUrl);
+  useEffect(() => {
+    const controller = new AbortController();
+    let objectUrl: string | null = null;
+    let timer: number | undefined;
+    let attempts = 0;
+    const load = async () => {
+      try {
+        const response = await fetch(`${url}/preview`, { credentials: "same-origin", signal: controller.signal });
+        if (!response.ok) throw new Error("preview pending");
+        objectUrl = URL.createObjectURL(await response.blob());
+        setSource(objectUrl);
+      } catch {
+        if (!controller.signal.aborted && attempts++ < 4) timer = window.setTimeout(() => void load(), 2_000);
+      }
+    };
+    void load();
+    return () => { controller.abort(); if (timer !== undefined) window.clearTimeout(timer); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [url]);
+  return <img src={source} alt={name} />;
+}
+
+function OptimizedVideo({ url, saved }: { url: string; saved: boolean }) {
+  const [optimized, setOptimized] = useState(saved);
+  return <video src={optimized ? `${url}/preview` : url} controls autoPlay playsInline preload="metadata" onError={() => setOptimized(false)} />;
 }
