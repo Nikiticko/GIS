@@ -24,9 +24,14 @@ export function ProductionProjectList({ rows, open, purge, filters = false, show
   const workTypes = useMemo(() => [...new Map(rows.map((row) => [row.project.workTypeId, row.workTypeName] as const)).entries()].sort((a, b) => a[1].localeCompare(b[1], "uk")), [rows]);
   const managers = useMemo(() => [...new Map(rows.map((row) => [row.project.managerId, row.managerName] as const)).entries()].sort((a, b) => a[1].localeCompare(b[1], "uk")), [rows]);
   const filteredRows = useMemo(() => {
-    if (!filters) return rows;
+    const sortedRows = filters ? [...rows].sort((a, b) => {
+      const dateA = a.project.plannedStart ?? a.project.desiredStart ?? "";
+      const dateB = b.project.plannedStart ?? b.project.desiredStart ?? "";
+      return dateB.localeCompare(dateA) || b.project.id.localeCompare(a.project.id);
+    }) : rows;
+    if (!filters) return sortedRows;
     const normalizedQuery = query.trim().toLocaleLowerCase("uk");
-    return rows.filter((row) => {
+    return sortedRows.filter((row) => {
       if (normalizedQuery && !row.project.name.toLocaleLowerCase("uk").includes(normalizedQuery)) return false;
       if (statuses && !statuses.has(row.status)) return false;
       if (confirmation === "CONFIRMED" && !row.project.confirmedAt) return false;
