@@ -1,12 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type GoogleImportJob } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 
-export function GoogleImportProgress({ projectId }: { projectId: string | null }) {
+export function GoogleImportProgress({ projectId, onCompleted }: { projectId: string | null; onCompleted?: () => void }) {
   const [jobs, setJobs] = useState<GoogleImportJob[]>([]);
   const [error, setError] = useState("");
+  const completedIds = useRef(new Set<string>());
+  const onCompletedRef = useRef(onCompleted);
+  onCompletedRef.current = onCompleted;
   useEffect(() => {
     if (!projectId) { setJobs([]); return; }
+    completedIds.current.clear();
     let alive = true;
     const refresh = async () => {
       try {
@@ -14,6 +18,9 @@ export function GoogleImportProgress({ projectId }: { projectId: string | null }
         if (!alive) return;
         setJobs(next);
         setError("");
+        const completed = next.filter((job) => job.status === "DONE" && !completedIds.current.has(job.id));
+        for (const job of completed) completedIds.current.add(job.id);
+        if (completed.length) onCompletedRef.current?.();
       } catch (reason) { if (alive) setError(reason instanceof Error ? reason.message : "Не вдалося оновити імпорт."); }
     };
     void refresh();

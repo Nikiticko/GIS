@@ -93,7 +93,7 @@ export const api = {
   googleConnect: (returnPath: string, telegram: boolean) => request<{ url: string }>("/google/oauth/start", json("POST", { returnPath, telegram })),
   googleDisconnect: () => request<{ ok: boolean }>("/google/account", { method: "DELETE" }),
   googleFiles: (section: "mine" | "shared", folderId?: string, search?: string, pageToken?: string) => request<{ files: GoogleDriveFile[]; nextPageToken: string | null }>(`/google/files?${new URLSearchParams({ section, ...(folderId ? { folderId } : {}), ...(search ? { search } : {}), ...(pageToken ? { pageToken } : {}) })}`),
-  googleImport: (projectId: string, requestId: string, confidential: boolean, files: Pick<GoogleDriveFile, "id" | "name">[]) => request<{ jobs: GoogleImportJob[] }>("/google/imports", json("POST", { projectId, requestId, confidential, files })),
+  googleImport: (projectId: string, requestId: string, confidential: boolean, files: Pick<GoogleDriveFile, "id" | "name">[]) => request<{ jobs: GoogleImportJob[] }>("/google/imports", json("POST", { projectId, requestId, confidential, files: files.map(({ id, name }) => ({ id, name })) })),
   googleImports: (projectId: string) => request<GoogleImportJob[]>(`/google/imports?projectId=${encodeURIComponent(projectId)}`),
   googleCancelImport: (id: string) => request<{ ok: boolean }>(`/google/imports/${id}/cancel`, { method: "POST" }),
   googleRetryImport: (id: string) => request<{ ok: boolean }>(`/google/imports/${id}/retry`, { method: "POST" }),
