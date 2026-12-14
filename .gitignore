@@ -6,6 +6,7 @@ dist/
 *.tsbuildinfo
 *.md 
 !README.md
+!docs/google-drive.md
 dist-api/
 logs/
 .local/

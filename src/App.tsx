@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
-import { Archive, Bell, CalendarDays, Car, CheckCircle2, ClipboardList, ExternalLink, LogOut, Plus, Send, Settings, Shield, Users } from "lucide-react";
-import { api, ApiError, type Attachment, type AuditEntry, type CurrentUser, type Employee, type Notification, type ProjectDetail, type ProjectRow, type ProjectValues, type ScheduleRow, type User, type Vehicle, type WorkType } from "@/lib/api";
+import { Archive, Bell, CalendarDays, Car, CheckCircle2, CircleUserRound, ClipboardList, ExternalLink, LogOut, Plus, Send, Settings, Shield, Users } from "lucide-react";
+import { api, ApiError, type Attachment, type AuditEntry, type CurrentUser, type Employee, type GoogleDriveFile, type Notification, type ProjectDetail, type ProjectRow, type ProjectValues, type ScheduleRow, type User, type Vehicle, type WorkType } from "@/lib/api";
 import { LoginView } from "@/components/LoginView";
 import { ProductionProjectForm, type ConfidentialDraft } from "@/components/ProductionProjectForm";
 import { ProductionPlanForm } from "@/components/ProductionPlanForm";
@@ -13,12 +13,14 @@ import { ProductionMonthCalendar } from "@/components/ProductionMonthCalendar";
 import { ProductionProjectList } from "@/components/ProductionProjectList";
 import { ProjectAttachments } from "@/components/ProjectAttachments";
 import { ProjectConfidential, type ConfidentialChanges } from "@/components/ProjectConfidential";
+import { GoogleDriveAccount } from "@/components/GoogleDrivePicker";
+import { GoogleImportProgress } from "@/components/GoogleImportProgress";
 import { formatDate, formatDateTime } from "@/lib/date";
 import { telegramSdkReady } from "@/telegram-bootstrap";
 import { installTelegramEdgeBack, isTelegramMobileWebApp } from "@/lib/telegram-navigation";
 
-type Screen = "projects" | "schedule" | "archive" | "employees" | "vehicles_schedule" | "users" | "directories" | "audit" | "notifications";
-const paths: Record<Screen, string> = { projects: "/projects", schedule: "/schedule", archive: "/archive", employees: "/employees", vehicles_schedule: "/vehicles", users: "/users", directories: "/directories", audit: "/audit", notifications: "/notifications" };
+type Screen = "projects" | "schedule" | "archive" | "employees" | "vehicles_schedule" | "users" | "directories" | "audit" | "notifications" | "profile";
+const paths: Record<Screen, string> = { projects: "/projects", schedule: "/schedule", archive: "/archive", employees: "/employees", vehicles_schedule: "/vehicles", users: "/users", directories: "/directories", audit: "/audit", notifications: "/notifications", profile: "/profile" };
 function screenFromPath(path: string): Screen | null {
   const normalized = path.replace(/\/+$/, "") || "/";
   if (normalized === "/") return "schedule";
@@ -30,6 +32,7 @@ function overlayRouteFromPath(path: string) {
 }
 function objectIdFromPath(path: string) { return overlayRouteFromPath(path)?.objectId ?? null; }
 const statuses = { NEW: "Новий", PLANNED: "Запланований", IN_PROGRESS: "У роботі", COMPLETED: "Завершений" };
+const roleLabels = { ADMIN: "Адміністратор", MANAGER: "Менеджер", PRODUCTION_HEAD: "Керівник виробництва", PRODUCTION_EMPLOYEE: "Працівник виробництва" };
 const notificationLabels: Record<string, string> = { PROJECT_CREATED: "Створено новий об’єкт", PROJECT_ARCHIVED: "Об’єкт архівовано", PROJECT_CREATED_V2: "Створено новий об’єкт", PROJECT_PLANNED: "Об’єкт заплановано", PROJECT_CHANGED: "Об’єкт змінено", PROJECT_ARCHIVED_V2: "Об’єкт архівовано", EMPLOYEE_ASSIGNED: "Вас призначено на об’єкт", EMPLOYEE_REMOVED: "Призначення скасовано", PROJECT_ARCHIVED_EMPLOYEE: "Об’єкт скасовано та архівовано", PROJECT_ATTACHMENT_ADDED: "Додано нове вкладення" };
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : "Не вдалося виконати дію.";
 const initialData = { projects: [] as ProjectRow[], schedule: [] as ScheduleRow[], archive: [] as ProjectRow[], employees: [] as Employee[], users: [] as User[], workTypes: [] as WorkType[], vehicles: [] as Vehicle[], notifications: [] as Notification[], audit: [] as AuditEntry[] };
@@ -45,6 +48,9 @@ export default function App() {
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [pendingFiles, setPendingFiles] = useState<{ id: string; file: File }[]>([]);
+  const [pendingDriveFiles, setPendingDriveFiles] = useState<GoogleDriveFile[]>([]);
+  const [importProjectId, setImportProjectId] = useState<string | null>(null);
+  const driveRequestId = useRef(crypto.randomUUID());
   const [deletedAttachmentIds, setDeletedAttachmentIds] = useState<string[]>([]);
   const [renamedAttachments, setRenamedAttachments] = useState<Record<string, { name: string; expectedName: string }>>({});
   const [confidentialChanges, setConfidentialChanges] = useState<ConfidentialChanges | null>(null);
@@ -86,7 +92,7 @@ export default function App() {
     setData((previous) => ({ ...previous, projects, schedule, ...(archive ? { archive } : {}) }));
     setConnectionError("");
   }, []);
-  const reset = useCallback(() => { sessionIdentity.current = null; setUser(null); setData(initialData); setDetail(null); setModal(null); setBrowserLink(null); setConnectionError(""); }, []);
+  const reset = useCallback(() => { sessionIdentity.current = null; setUser(null); setData(initialData); setDetail(null); setModal(null); setPendingDriveFiles([]); setImportProjectId(null); setBrowserLink(null); setConnectionError(""); }, []);
   const loadNotifications = useCallback(async (readAll = false) => {
     const current = sessionIdentity.current;
     if (!current) return;
@@ -172,12 +178,12 @@ export default function App() {
       if (route) {
         if (openedProjectId.current === route.objectId) setActiveAttachmentId(route.attachmentId);
         else void openProject(route.objectId, false, route.attachmentId);
-      } else { openedProjectId.current = null; setActiveAttachmentId(null); setScreen(screenFromPath(window.location.pathname)); setModal(null); setDetail(null); setPendingFiles([]); setDeletedAttachmentIds([]); setRenamedAttachments({}); }
+      } else { openedProjectId.current = null; setActiveAttachmentId(null); setScreen(screenFromPath(window.location.pathname)); setModal(null); setDetail(null); setPendingFiles([]); setPendingDriveFiles([]); setDeletedAttachmentIds([]); setRenamedAttachments({}); }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
-  const hasUnsavedChanges = formDirty || pendingFiles.length > 0 || deletedAttachmentIds.length > 0 || Object.keys(renamedAttachments).length > 0 || Boolean(confidentialChanges?.values || confidentialChanges?.files.length || confidentialChanges?.deletedAttachmentIds.length);
+  const hasUnsavedChanges = formDirty || pendingFiles.length > 0 || pendingDriveFiles.length > 0 || deletedAttachmentIds.length > 0 || Object.keys(renamedAttachments).length > 0 || Boolean(confidentialChanges?.values || confidentialChanges?.files.length || confidentialChanges?.driveFiles.length || confidentialChanges?.deletedAttachmentIds.length);
   const requestBack = useCallback(() => {
     if (backInProgress.current || busy || uploading) return;
     const lockBack = () => { backInProgress.current = true; window.setTimeout(() => { backInProgress.current = false; }, 500); };
@@ -270,7 +276,7 @@ export default function App() {
       const [project, files] = await Promise.all([api.project(id), api.attachments(id)]);
       if (updateHistory) window.history.pushState({ objectOverlay: true }, "", `/objects/${id}`);
       openedProjectId.current = id;
-      setFormDirty(false); setConfidentialChanges(null); setPendingFiles([]); setDeletedAttachmentIds([]); setRenamedAttachments({}); setDetail(project); setAttachments(files); setModal("detail");
+      setFormDirty(false); setConfidentialChanges(null); setPendingFiles([]); setPendingDriveFiles([]); driveRequestId.current = crypto.randomUUID(); setDeletedAttachmentIds([]); setRenamedAttachments({}); setDetail(project); setAttachments(files); setModal("detail");
       if (attachmentId && (files.some((file) => file.id === attachmentId) || project.confidential?.attachments.some((file) => file.id === attachmentId))) setActiveAttachmentId(attachmentId);
       else {
         setActiveAttachmentId(null);
@@ -283,7 +289,7 @@ export default function App() {
     });
   }
   function closeProject() {
-    openedProjectId.current = null; setActiveAttachmentId(null); setFormDirty(false); setModal(null); setDetail(null); setConfidentialChanges(null); setPendingFiles([]); setDeletedAttachmentIds([]); setRenamedAttachments({});
+    openedProjectId.current = null; setActiveAttachmentId(null); setFormDirty(false); setModal(null); setDetail(null); setConfidentialChanges(null); setPendingFiles([]); setPendingDriveFiles([]); setDeletedAttachmentIds([]); setRenamedAttachments({});
     if (objectIdFromPath(window.location.pathname)) {
       if (window.history.state?.objectOverlay) window.history.back();
       else { window.history.replaceState(null, "", paths.schedule); setScreen("schedule"); }
@@ -334,7 +340,19 @@ export default function App() {
   function reportFailedUploads(failed: string[]) {
     if (failed.length) setConnectionError(`Об’єкт збережено, але не вдалося завантажити файли: ${failed.join(", ")}. Додайте їх у картці об’єкта.`);
   }
-  async function saveProject(values: ProjectValues, files: File[], confidential?: ConfidentialDraft) {
+  async function startDriveImports(projectId: string, regular: GoogleDriveFile[], privateFiles: GoogleDriveFile[], requestId: string) {
+    const failed: string[] = [];
+    for (const [items, confidential] of [[regular, false], [privateFiles, true]] as const) {
+      for (let index = 0; index < items.length; index += 20) {
+        const batch = items.slice(index, index + 20);
+        try { await api.googleImport(projectId, requestId, confidential, batch); }
+        catch { failed.push(...batch.map((file) => file.name)); }
+      }
+    }
+    if (regular.length || privateFiles.length) setImportProjectId(projectId);
+    if (failed.length) setConnectionError(`Об’єкт збережено, але не вдалося почати імпорт: ${failed.join(", ")}. Спробуйте додати файли ще раз.`);
+  }
+  async function saveProject(values: ProjectValues, files: File[], confidential?: ConfidentialDraft, driveFiles: GoogleDriveFile[] = [], formDriveRequestId?: string) {
     if (!user) return;
     let failed: string[] = [];
     let confidentialFailed: string[] = [];
@@ -356,6 +374,7 @@ export default function App() {
         for (const attachmentId of confidentialChanges?.deletedAttachmentIds ?? []) await api.deleteConfidentialAttachment(detail.project.id, attachmentId);
         failed = await uploadFiles(detail.project.id, pendingFiles.map((item) => item.file));
         if (confidentialChanges?.files.length) confidentialFailed = await uploadFiles(detail.project.id, confidentialChanges.files, api.uploadConfidential);
+        await startDriveImports(detail.project.id, pendingDriveFiles, confidentialChanges?.driveFiles ?? [], driveRequestId.current);
       } catch (error) {
         if (error instanceof ApiError && (error.status === 404 || (error.status === 403 && (pendingFiles.length || deletedAttachmentIds.length || Object.keys(renamedAttachments).length || confidentialChanges?.values || confidentialChanges?.files.length || confidentialChanges?.deletedAttachmentIds.length)))) {
           closeProject();
@@ -373,6 +392,7 @@ export default function App() {
         catch { confidentialValuesFailed = true; }
       }
       if (confidential?.files.length) confidentialFailed = await uploadFiles(project.id, confidential.files, api.uploadConfidential);
+      await startDriveImports(project.id, driveFiles, confidential?.driveFiles ?? [], formDriveRequestId ?? crypto.randomUUID());
     }
     if (modal === "detail" && detail) {
       closeProject();
@@ -431,6 +451,7 @@ export default function App() {
     ...(admin || head || manager ? [{ key: "vehicles_schedule" as const, title: "Автомобілі", icon: Car }] : []),
     ...(admin ? [{ key: "users" as const, title: "Користувачі", icon: Users }, { key: "directories" as const, title: "Довідники", icon: Settings }, { key: "audit" as const, title: "Аудит", icon: Shield }] : []),
     { key: "notifications", title: `Сповіщення${unreadNotifications ? ` (${unreadNotifications})` : ""}`, icon: Bell },
+    { key: "profile", title: "Профіль", icon: CircleUserRound },
   ];
   const effectiveScreen = nav.some((item) => item.key === screen) ? screen : null;
   const currentRows = effectiveScreen === "archive" ? data.archive : data.projects;
@@ -438,6 +459,7 @@ export default function App() {
   return <div className="app-shell">
     {statusMessage && <div className="toast-message" role="status"><CheckCircle2 size={16} />{statusMessage}</div>}
     {uploadProgress !== null && <div className="upload-progress" role="status" aria-live="polite"><div><strong>Завантаження вкладень</strong><span>{uploadProgress}%</span></div><div className="upload-progress-track" role="progressbar" aria-label="Завантаження вкладень" aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadProgress}><span style={{ width: `${uploadProgress}%` }} /></div></div>}
+    {(detail?.project.id || importProjectId) && <GoogleImportProgress projectId={detail?.project.id ?? importProjectId} />}
     <header className="topbar"><div className="brand-lockup"><div className="brand-mark"><img src="/assets/gis-logo.png" alt="" /></div><div><strong>GIS Calendar</strong><span>ВИРОБНИЦТВО</span></div></div><div className="production-account"><span className="account-name">{user.name}</span>{Boolean(window.Telegram?.WebApp.initData) && <Button variant="outline" onClick={() => void prepareBrowserLink()} disabled={busy || browserLinkPending}><ExternalLink data-icon="inline-start" />Відкрити у браузері</Button>}{!user.telegramLinked && <Button className="telegram-connect-button" variant="outline" onClick={() => void connectTelegram()} disabled={busy} aria-label="Підключити Telegram"><Send data-icon="inline-start" /><span className="telegram-connect-label">Підключити Telegram</span></Button>}<Button variant="outline" onClick={() => void logout()} disabled={busy}><LogOut data-icon="inline-start" />Вийти</Button></div></header>
     <div className="production-layout"><nav className="production-nav" aria-label="Основна навігація">{nav.map(({ key, title, icon: Icon }) => <a key={key} href={paths[key]} className={`nav-link ${effectiveScreen === key ? "active" : ""}`} aria-current={effectiveScreen === key ? "page" : undefined} onClick={(event) => navigate(event, key)}><Icon size={17} />{title}</a>)}</nav>
       <main className="main-content"><div className="content-inner">
@@ -451,6 +473,7 @@ export default function App() {
         {effectiveScreen === "directories" && admin && <ProductionDirectories workTypes={data.workTypes} vehicles={data.vehicles} refresh={reload} />}
         {effectiveScreen === "audit" && admin && <ProductionAudit entries={data.audit} users={data.users} projects={[...data.projects, ...data.archive]} workTypes={data.workTypes} vehicles={data.vehicles} />}
         {effectiveScreen === "notifications" && <section className="page-stack"><div className="page-heading"><h1>Сповіщення</h1>{Boolean(data.notifications.length) && <Button variant="destructive" disabled={busy} onClick={() => { if (window.confirm("Очистити всі сповіщення? Відновити їх буде неможливо.")) void perform(async () => { await api.clearNotifications(); setData((previous) => ({ ...previous, notifications: [] })); }); }}>Очистити сповіщення</Button>}</div><div className="production-list">{data.notifications.map((notice) => { const canOpenNotice = Boolean(notice.projectId && notice.canOpen); const openNotice = () => { if (canOpenNotice) void openProject(notice.projectId!); }; return <article className={`production-panel production-row notification-panel ${canOpenNotice ? "is-clickable" : ""}`} key={notice.id} role={canOpenNotice ? "button" : undefined} tabIndex={canOpenNotice ? 0 : undefined} onClick={openNotice} onKeyDown={(event) => { if (canOpenNotice && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openNotice(); } }}><div><strong>{notificationLabels[notice.type] ?? "Системне сповіщення"}{notice.payload?.projectName || notice.projectName ? `: ${notice.payload?.projectName || notice.projectName}` : ""}</strong><p>{formatDateTime(notice.createdAt)} · {notice.readAt ? "Прочитано" : "Нове"}</p>{notice.payload && <>{notice.payload.manager !== undefined && <><p>Менеджер: {notice.payload.manager}</p><p>Дати: {period(notice.payload.start ?? null, notice.payload.end ?? null)}</p><p>Тип робіт: {notice.payload.workType}</p><p>Обсяг робіт: {notice.payload.volume || "Не вказано"}</p>{notice.payload.team && <p>Бригада: {notice.payload.team.join(", ") || "Не призначена"}</p>}{notice.payload.vehicles && <p>Автомобілі: {notice.payload.vehicles.join(", ") || "Не призначені"}</p>}</>}{notice.payload.changes?.map((change, index) => <p key={`${change.field}-${index}`}>{change.field}: {formatChangeValue(change.field, change.before)} → {formatChangeValue(change.field, change.after)}</p>)}</>}</div></article>; })}{!data.notifications.length && <p>Сповіщень поки немає.</p>}</div></section>}
+        {effectiveScreen === "profile" && <section className="page-stack"><div className="page-heading"><h1>Профіль</h1></div><div className="production-panel"><strong>{user.name}</strong><p>{roleLabels[user.role]}</p></div><h2>Інтеграції</h2><GoogleDriveAccount /></section>}
       </div></main>
     </div>
     <Dialog open={modal !== null} onOpenChange={(open) => { if (!open && !uploading) requestBack(); }}><DialogContent className={`modal-content production-modal${modal === "detail" ? " project-card-modal" : ""}`}>
@@ -460,7 +483,7 @@ export default function App() {
       {modal === "detail" && detail && <><DialogHeader><DialogTitle>{detail.project.name}</DialogTitle><DialogDescription>{statuses[detail.status]}</DialogDescription></DialogHeader><div className="form-stack">
         <ProductionProjectForm key={`${detail.project.id}-${detail.project.updatedAt}`} formId="project-detail-form" showActions={false} initial={detail.project} editable={canEdit} managerName={detail.managerName} workTypeName={detail.workTypeName} isManager={manager} isAdmin={admin} workTypes={data.workTypes} managers={data.users} onSave={saveProject} onDirtyChange={setFormDirty} />
         <div className="production-detail-grid"><div><span>Підтвердження</span><strong>{detail.project.confirmedAt ? "100%" : "Попередньо"}</strong></div><div><span>Телефон менеджера</span><strong>{detail.managerPhone || "Не вказано"}</strong></div><div><span>Планові дати</span><strong>{period(detail.project.plannedStart, detail.project.plannedEnd)}</strong></div><div><span>Бригада</span><strong>{detail.team.length ? detail.team.map((person) => <span className="project-team-contact" key={person.id}>{person.name}{person.responsible ? " (відповідальний)" : ""} · {person.phone || "Телефон не вказано"}</span>) : "Не призначена"}</strong></div><div><span>Автомобілі</span><strong>{detail.vehicles.map((vehicle) => `${vehicle.name} (${vehicle.registration})`).join(", ") || "Не призначені"}</strong></div>{detail.project.archivedAt && <div><span>Архівовано</span><strong>{formatDateTime(detail.project.archivedAt)}</strong></div>}</div>
-        <ProjectAttachments attachments={attachments} projectId={detail.project.id} canAdd={canEdit} canDelete={(file) => canEdit && (admin || file.uploaderId === user.id)} busy={busy || uploading} attachmentUrl={api.attachmentUrl} archiveUrl={api.attachmentsArchiveUrl} onUpload={async () => undefined} onRename={async (file, name) => setRenamedAttachments((current) => { const next = { ...current }; if (name === file.name) delete next[file.id]; else next[file.id] = { name, expectedName: file.name }; return next; })} onDelete={async () => undefined} pendingFiles={canEdit ? pendingFiles : undefined} onPendingFilesChange={canEdit ? setPendingFiles : undefined} pendingDeleteIds={canEdit ? deletedAttachmentIds : undefined} onPendingDeleteChange={canEdit ? setDeletedAttachmentIds : undefined} activeAttachmentId={activeAttachmentId} onOpenAttachment={openAttachment} onReplaceAttachment={replaceAttachment} onCloseAttachment={requestBack} />
+        <ProjectAttachments attachments={attachments} projectId={detail.project.id} canAdd={canEdit} canDelete={(file) => canEdit && (admin || file.uploaderId === user.id)} busy={busy || uploading} attachmentUrl={api.attachmentUrl} archiveUrl={api.attachmentsArchiveUrl} onUpload={async () => undefined} onRename={async (file, name) => setRenamedAttachments((current) => { const next = { ...current }; if (name === file.name) delete next[file.id]; else next[file.id] = { name, expectedName: file.name }; return next; })} onDelete={async () => undefined} pendingFiles={canEdit ? pendingFiles : undefined} onPendingFilesChange={canEdit ? setPendingFiles : undefined} pendingGoogleFiles={canEdit ? pendingDriveFiles : undefined} onPendingGoogleChange={canEdit ? setPendingDriveFiles : undefined} pendingDeleteIds={canEdit ? deletedAttachmentIds : undefined} onPendingDeleteChange={canEdit ? setDeletedAttachmentIds : undefined} activeAttachmentId={activeAttachmentId} onOpenAttachment={openAttachment} onReplaceAttachment={replaceAttachment} onCloseAttachment={requestBack} />
         {detail.confidential && <ProjectConfidential key={`${detail.project.id}-${detail.confidential.updatedAt ?? "empty"}-${detail.confidential.attachments.map((file) => file.id).join("-")}`} projectId={detail.project.id} information={detail.confidential} busy={busy || uploading} attachmentUrl={api.confidentialAttachmentUrl} archiveUrl={api.confidentialAttachmentsArchiveUrl} onChanges={setConfidentialChanges} activeAttachmentId={activeAttachmentId} onOpenAttachment={openAttachment} onReplaceAttachment={replaceAttachment} onCloseAttachment={requestBack} />}
         {canEdit && <label><input type="checkbox" checked={Boolean(detail.project.confirmedAt)} disabled={Boolean(detail.project.confirmedAt) || busy} onChange={() => setConfirming(true)} /> Підтвердити об’єкт</label>}
         <div className="production-actions project-detail-actions">{canPlan && !detail.project.archivedAt && <Button variant="outline" onClick={() => { setFormDirty(false); setModal("plan"); }}>Планувати</Button>}{!detail.project.archivedAt && (admin || head || (manager && detail.project.managerId === user.id)) && <Button variant="destructive" disabled={busy} onClick={() => { if (window.confirm("Архівувати об’єкт? Відновлення недоступне.")) void perform(async () => { await api.archiveProject(detail.project.id); setModal(null); await refreshAfterWrite("Об’єкт архівовано.", () => refreshProjects(user, true)); }); }}>Архівувати</Button>}{canPlan && detail.project.plannedStart && <Button variant="outline" disabled={busy} onClick={() => { if (window.confirm("Зняти об’єкт із планування?")) void perform(async () => { await api.removePlan(detail.project.id); await refreshDetail(detail.project.id); await refreshProjects(user); }); }}>Зняти з планування</Button>}{canEdit && <Button className="project-detail-save" type="submit" form="project-detail-form" disabled={busy || uploading || confidentialChanges?.valid === false}>Зберегти</Button>}</div>

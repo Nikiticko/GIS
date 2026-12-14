@@ -3,14 +3,14 @@ import { Check, File as FileIcon, FileImage, FileText, Pencil, Trash2, Upload, X
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-export function FileSelection({ id, files, fileIds, disabled, onChange, onPreview, showPicker = true }: { id: string; files: File[]; fileIds?: string[]; disabled?: boolean; onChange: (files: File[], fileIds?: string[]) => void; onPreview?: (index: number) => void; showPicker?: boolean }) {
+export function FileSelection({ id, files, fileIds, disabled, onChange, onPreview, showPicker = true, onGoogleClick }: { id: string; files: File[]; fileIds?: string[]; disabled?: boolean; onChange: (files: File[], fileIds?: string[]) => void; onPreview?: (index: number) => void; showPicker?: boolean; onGoogleClick?: () => void }) {
   const input = useRef<HTMLInputElement>(null);
   return <div className="pending-files">
     {showPicker && <><Input ref={input} id={id} className="attachments-input" type="file" multiple disabled={disabled} onChange={(event) => {
       const selected = Array.from(event.target.files ?? []);
       event.target.value = "";
       if (selected.length) onChange([...files, ...selected], fileIds ? [...fileIds, ...selected.map(() => crypto.randomUUID())] : undefined);
-    }} /><Button type="button" variant="outline" disabled={disabled} onClick={() => input.current?.click()}><Upload data-icon="inline-start" />Обрати файли</Button></>}
+    }} /><Button type="button" variant="outline" disabled={disabled} onClick={() => input.current?.click()}><Upload data-icon="inline-start" />{onGoogleClick ? "З пристрою" : "Обрати файли"}</Button>{onGoogleClick && <Button type="button" variant="outline" disabled={disabled} onClick={onGoogleClick}>Google Drive</Button>}</>}
     {files.length ? <div className="pending-files-list">{files.map((file, index) => <PendingFileTile key={fileIds?.[index] ?? `${file.name}-${file.size}-${file.lastModified}-${index}`} file={file} disabled={disabled} onPreview={onPreview ? () => onPreview(index) : undefined} onRename={(name) => onChange(files.map((item, fileIndex) => fileIndex === index ? new File([item], name, { type: item.type, lastModified: item.lastModified }) : item), fileIds)} onRemove={() => onChange(files.filter((_, fileIndex) => fileIndex !== index), fileIds?.filter((_, fileIndex) => fileIndex !== index))} />)}</div> : showPicker ? <span>Файли не вибрано</span> : null}
   </div>;
 }

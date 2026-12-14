@@ -20,6 +20,9 @@ export interface ProjectDetail extends ProjectRow {
   confidential?: ConfidentialInformation;
 }
 export interface Attachment { id: string; projectId: string; uploaderId: string; name: string; contentType: string; size: number; createdAt: string }
+export interface GoogleDriveFile { id: string; name: string; mimeType: string; size: number | null; canDownload: boolean; supported: boolean }
+export interface GoogleDriveStatus { configured: boolean; connected: boolean; email: string | null; reconnectRequired: boolean }
+export interface GoogleImportJob { id: string; fileId: string; name: string; status: "PENDING" | "RUNNING" | "DONE" | "FAILED" | "CANCELED"; bytesLoaded: number; size: number | null; error: string | null; confidential: boolean }
 export interface ConfidentialInformation { cost: string | null; comment: string | null; updatedAt: string | null; attachments: Attachment[]; canEdit: boolean }
 export interface Notification { id: string; type: string; projectId: string | null; projectName: string | null; canOpen: boolean; createdAt: string; readAt: string | null; payload: { projectName: string; manager?: string; address?: string | null; locationUrl?: string | null; start?: string | null; end?: string | null; workType?: string; volume?: string | null; information?: string | null; responsible?: string | null; team?: string[]; vehicles?: string[]; changes?: { field: string; before: string | null; after: string | null }[] } | null }
 export interface AuditEntry { id: string; actorId: string; entityType: string; entityId: string; action: string; field: string | null; oldValue: string | null; newValue: string | null; createdAt: string }
@@ -86,6 +89,14 @@ export const api = {
   reissueKey: (id: string) => request<{ keyCode: string }>(`/users/${id}/key-code/reissue`, { method: "POST" }),
   telegramLink: () => request<{ url: string }>("/telegram/link", { method: "POST" }),
   unlinkTelegram: (id: string) => request<{ ok: boolean }>(`/users/${id}/telegram`, { method: "DELETE" }),
+  googleStatus: () => request<GoogleDriveStatus>("/google/status"),
+  googleConnect: (returnPath: string, telegram: boolean) => request<{ url: string }>("/google/oauth/start", json("POST", { returnPath, telegram })),
+  googleDisconnect: () => request<{ ok: boolean }>("/google/account", { method: "DELETE" }),
+  googleFiles: (section: "mine" | "shared", folderId?: string, search?: string, pageToken?: string) => request<{ files: GoogleDriveFile[]; nextPageToken: string | null }>(`/google/files?${new URLSearchParams({ section, ...(folderId ? { folderId } : {}), ...(search ? { search } : {}), ...(pageToken ? { pageToken } : {}) })}`),
+  googleImport: (projectId: string, requestId: string, confidential: boolean, files: Pick<GoogleDriveFile, "id" | "name">[]) => request<{ jobs: GoogleImportJob[] }>("/google/imports", json("POST", { projectId, requestId, confidential, files })),
+  googleImports: (projectId: string) => request<GoogleImportJob[]>(`/google/imports?projectId=${encodeURIComponent(projectId)}`),
+  googleCancelImport: (id: string) => request<{ ok: boolean }>(`/google/imports/${id}/cancel`, { method: "POST" }),
+  googleRetryImport: (id: string) => request<{ ok: boolean }>(`/google/imports/${id}/retry`, { method: "POST" }),
   employees: () => request<Employee[]>("/employees"),
   workTypes: () => request<WorkType[]>("/work-types"),
   createWorkType: (name: string) => request<WorkType>("/work-types", json("POST", { name })),

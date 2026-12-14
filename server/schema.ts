@@ -16,6 +16,25 @@ export const users = pgTable("users", {
 export const sessions = pgTable("sessions", {
   id: text("id").primaryKey(), userId: uuid("user_id").notNull().references(() => users.id), createdAt: createdAt(),
 }, (t) => [index("sessions_user_idx").on(t.userId)]);
+export const googleDriveAccounts = pgTable("google_drive_accounts", {
+  userId: uuid("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  email: text("email").notNull(), accessToken: text("access_token").notNull(), refreshToken: text("refresh_token").notNull(),
+  accessExpiresAt: timestamp("access_expires_at", { withTimezone: true }).notNull(),
+  reconnectRequired: boolean("reconnect_required").notNull().default(false), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+export const googleOAuthStates = pgTable("google_oauth_states", {
+  stateHash: text("state_hash").primaryKey(), userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  verifier: text("verifier").notNull(), returnPath: text("return_path").notNull(), telegram: boolean("telegram").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(), usedAt: timestamp("used_at", { withTimezone: true }), createdAt: createdAt(),
+}, (t) => [index("google_oauth_states_user_idx").on(t.userId)]);
+export const googleDriveImports = pgTable("google_drive_imports", {
+  id: id(), userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  requestId: uuid("request_id").notNull(), fileId: text("file_id").notNull(), confidential: boolean("confidential").notNull(),
+  name: text("name").notNull(), status: text("status").notNull().default("PENDING"),
+  bytesLoaded: bigint("bytes_loaded", { mode: "number" }).notNull().default(0), size: bigint("size", { mode: "number" }),
+  error: text("error"), attachmentId: uuid("attachment_id"), createdAt: createdAt(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex("google_drive_imports_request_file_idx").on(t.userId, t.requestId, t.fileId, t.confidential), index("google_drive_imports_project_idx").on(t.projectId, t.createdAt)]);
 export const loginAttempts = pgTable("login_attempts", {
   id: text("id").primaryKey(), startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(), count: integer("count").notNull(),
 });

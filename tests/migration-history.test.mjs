@@ -19,7 +19,7 @@ test("accepts the existing Drizzle bigint history returned by PostgreSQL as stri
     hasUsersTable: true,
   });
 
-  assert.deepEqual(result.pending, [{ tag: "0014_browser_auth_tokens", rollbackSafe: true }]);
+  assert.deepEqual(result.pending, [{ tag: journal.entries.at(-1).tag, rollbackSafe: true }]);
   assert.equal(result.rollbackSafe, true);
   assert.equal(result.dataExists, true);
 });

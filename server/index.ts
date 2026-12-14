@@ -13,10 +13,11 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { z } from "zod";
 import { ZipArchive } from "archiver";
-import { assignments, attachments, audit, browserAuthTokens, confidentialAttachments, notificationBatches, notifications, projectConfidential, projects, projectVehicles, sessions, storageDeletionJobs, telegramAttachmentDeliveries, telegramDeliveries, telegramLinks, telegramLinkTokens, users, vehicles, workTypes, type NotificationPayload } from "./schema.js";
+import { assignments, attachments, audit, browserAuthTokens, confidentialAttachments, googleDriveAccounts, googleDriveImports, googleOAuthStates, notificationBatches, notifications, projectConfidential, projects, projectVehicles, sessions, storageDeletionJobs, telegramAttachmentDeliveries, telegramDeliveries, telegramLinks, telegramLinkTokens, users, vehicles, workTypes, type NotificationPayload } from "./schema.js";
 import { telegramDeliveryIsTerminal, telegramMessage } from "./telegram.js";
 import { confidentialAccess } from "./confidential-access.js";
 import { attachmentDerivativePaths, processAttachmentDerivatives, removeAttachmentDerivatives } from "./attachment-processing.js";
+import { decryptGoogleSecret, encryptGoogleSecret, exchangeGoogleCode, googleAuthorizationUrl, googleConfig, googleDriveFetch, GoogleAccessError, googleExport, refreshGoogleToken, revokeGoogleToken, supportedGoogleFile } from "./google-drive.js";
 
 const logFile = resolve(process.env.LOG_FILE || "logs/gis-api.log");
 if (process.env.NODE_ENV !== "production") {
@@ -324,6 +325,117 @@ app.post("/api/auth/browser-redeem", async (request, reply) => {
   if (result.inactive) return reply.code(403).send({ error: "Обліковий запис неактивний." });
   reply.setCookie(sessionCookie, token, { httpOnly: true, secure, sameSite: "strict", path: "/", maxAge: sessionMaxAge });
   return { ok: true };
+});
+
+const googleOAuthInput = z.object({ returnPath: z.string().max(500).regex(/^\/(?!\/)[^\\]*$/), telegram: z.boolean() }).strict();
+const googleStateHash = (state: string) => createHash("sha256").update(state).digest("hex");
+const googleOAuthResult = (ok: boolean, telegram: boolean, returnPath: string) => {
+  const link = telegram && telegramUsername ? `https://t.me/${telegramUsername}?startapp` : returnPath;
+  const message = ok ? "Google Drive підключено. Поверніться до GIS Calendar." : "Не вдалося підключити Google Drive. Спробуйте ще раз у GIS Calendar.";
+  return `<!doctype html><html lang="uk"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Google Drive — GIS Calendar</title><body data-success="${ok ? "1" : "0"}" data-telegram="${telegram ? "1" : "0"}" style="font:16px system-ui;padding:24px;max-width:480px;margin:auto"><h1>${message}</h1><p><a id="return" href="${link.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">${telegram ? "Повернутися до Telegram" : "Повернутися до GIS Calendar"}</a></p><script src="/google-oauth-result.js" defer></script></body></html>`;
+};
+
+app.get("/api/google/status", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const [account] = await db.select({ email: googleDriveAccounts.email, reconnectRequired: googleDriveAccounts.reconnectRequired }).from(googleDriveAccounts).where(eq(googleDriveAccounts.userId, actor.id));
+  return { configured: Boolean(googleConfig()), connected: Boolean(account), email: account?.email ?? null, reconnectRequired: account?.reconnectRequired ?? false };
+});
+
+app.post("/api/google/oauth/start", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const config = googleConfig();
+  if (!config) return reply.code(503).send({ error: "Google Drive не налаштовано на сервері." });
+  const input = googleOAuthInput.safeParse(request.body);
+  if (!input.success) return reply.code(400).send({ error: "Некоректна сторінка повернення." });
+  const state = randomBytes(32).toString("base64url"), verifier = randomBytes(48).toString("base64url");
+  await db.insert(googleOAuthStates).values({ stateHash: googleStateHash(state), userId: actor.id, verifier: encryptGoogleSecret(verifier, config.key), returnPath: input.data.returnPath, telegram: input.data.telegram, expiresAt: new Date(Date.now() + 10 * 60_000) });
+  return { url: googleAuthorizationUrl(config, state, verifier) };
+});
+
+app.get("/api/google/oauth/callback", async (request, reply) => {
+  reply.header("Referrer-Policy", "no-referrer");
+  const query = z.object({ state: z.string().regex(/^[A-Za-z0-9_-]{43}$/), code: z.string().optional(), error: z.string().optional() }).passthrough().safeParse(request.query);
+  if (!query.success) return reply.code(400).type("text/html").send(googleOAuthResult(false, false, "/"));
+  const config = googleConfig();
+  if (!config) return reply.code(503).type("text/html").send(googleOAuthResult(false, false, "/"));
+  const [state] = await db.update(googleOAuthStates).set({ usedAt: new Date() }).where(and(eq(googleOAuthStates.stateHash, googleStateHash(query.data.state)), isNull(googleOAuthStates.usedAt), gt(googleOAuthStates.expiresAt, new Date()))).returning();
+  if (!state) return reply.code(400).type("text/html").send(googleOAuthResult(false, false, "/"));
+  if (query.data.error || !query.data.code) return reply.code(400).type("text/html").send(googleOAuthResult(false, state.telegram, state.returnPath));
+  const [actor] = await db.select({ active: users.active }).from(users).where(eq(users.id, state.userId));
+  if (!actor?.active) return reply.code(403).type("text/html").send(googleOAuthResult(false, state.telegram, state.returnPath));
+  try {
+    const tokens = await exchangeGoogleCode(config, query.data.code, decryptGoogleSecret(state.verifier, config.key));
+    if (!tokens.access_token || !tokens.refresh_token || !tokens.scope?.split(" ").includes("https://www.googleapis.com/auth/drive.readonly")) throw new GoogleAccessError(false, "Google не надав потрібного доступу.");
+    const about = await googleDriveFetch(tokens.access_token, "about?fields=user(emailAddress)");
+    const profile = await about.json() as { user?: { emailAddress?: string } };
+    if (!profile.user?.emailAddress) throw new GoogleAccessError(false, "Не вдалося отримати адресу Google-акаунта.");
+    const [old] = await db.select({ refreshToken: googleDriveAccounts.refreshToken }).from(googleDriveAccounts).where(eq(googleDriveAccounts.userId, state.userId));
+    await db.insert(googleDriveAccounts).values({ userId: state.userId, email: profile.user.emailAddress, accessToken: encryptGoogleSecret(tokens.access_token, config.key), refreshToken: encryptGoogleSecret(tokens.refresh_token, config.key), accessExpiresAt: new Date(Date.now() + Math.max(60, tokens.expires_in ?? 3600) * 1000), reconnectRequired: false }).onConflictDoUpdate({ target: googleDriveAccounts.userId, set: { email: profile.user.emailAddress, accessToken: encryptGoogleSecret(tokens.access_token, config.key), refreshToken: encryptGoogleSecret(tokens.refresh_token, config.key), accessExpiresAt: new Date(Date.now() + Math.max(60, tokens.expires_in ?? 3600) * 1000), reconnectRequired: false, updatedAt: new Date() } });
+    if (old && decryptGoogleSecret(old.refreshToken, config.key) !== tokens.refresh_token) void revokeGoogleToken(decryptGoogleSecret(old.refreshToken, config.key)).catch(() => undefined);
+    return reply.type("text/html").send(googleOAuthResult(true, state.telegram, state.returnPath));
+  } catch {
+    return reply.code(400).type("text/html").send(googleOAuthResult(false, state.telegram, state.returnPath));
+  }
+});
+
+app.delete("/api/google/account", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const config = googleConfig();
+  if (!config) return reply.code(503).send({ error: "Google Drive не налаштовано на сервері." });
+  const [account] = await db.select().from(googleDriveAccounts).where(eq(googleDriveAccounts.userId, actor.id));
+  if (!account) return { ok: true };
+  try { await revokeGoogleToken(decryptGoogleSecret(account.refreshToken, config.key)); }
+  catch { return reply.code(503).send({ error: "Не вдалося відкликати доступ Google. Спробуйте ще раз." }); }
+  await db.delete(googleDriveAccounts).where(eq(googleDriveAccounts.userId, actor.id));
+  return { ok: true };
+});
+
+async function googleAccessToken(userId: string) {
+  const config = googleConfig();
+  if (!config) throw new GoogleAccessError(false, "Google Drive не налаштовано на сервері.");
+  const [account] = await db.select().from(googleDriveAccounts).where(eq(googleDriveAccounts.userId, userId));
+  if (!account || account.reconnectRequired) throw new GoogleAccessError(true, "Підключіть Google Drive повторно.");
+  if (account.accessExpiresAt.getTime() > Date.now() + 60_000) return decryptGoogleSecret(account.accessToken, config.key);
+  try {
+    const token = await refreshGoogleToken(config, decryptGoogleSecret(account.refreshToken, config.key));
+    const [updated] = await db.update(googleDriveAccounts).set({ accessToken: encryptGoogleSecret(token.access_token!, config.key), accessExpiresAt: new Date(Date.now() + Math.max(60, token.expires_in ?? 3600) * 1000), updatedAt: new Date() }).where(and(eq(googleDriveAccounts.userId, userId), eq(googleDriveAccounts.refreshToken, account.refreshToken))).returning({ userId: googleDriveAccounts.userId });
+    if (!updated) throw new GoogleAccessError(false, "Google-акаунт змінився. Спробуйте ще раз.");
+    return token.access_token!;
+  } catch (error) {
+    if (error instanceof GoogleAccessError && error.reconnect) await db.update(googleDriveAccounts).set({ reconnectRequired: true }).where(and(eq(googleDriveAccounts.userId, userId), eq(googleDriveAccounts.refreshToken, account.refreshToken)));
+    throw error;
+  }
+}
+
+const googleListQuery = z.object({ section: z.enum(["mine", "shared"]).default("mine"), folderId: z.string().max(200).optional(), search: z.string().trim().max(100).optional(), pageToken: z.string().max(2000).optional() });
+app.get("/api/google/files", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const input = googleListQuery.safeParse(request.query);
+  if (!input.success) return reply.code(400).send({ error: "Некоректний запит." });
+  const [sourceAccount] = await db.select({ refreshToken: googleDriveAccounts.refreshToken }).from(googleDriveAccounts).where(eq(googleDriveAccounts.userId, actor.id));
+  try {
+    const token = await googleAccessToken(actor.id);
+    const conditions = ["trashed = false"];
+    if (input.data.search) conditions.push(`name contains '${input.data.search.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`);
+    if (input.data.folderId) conditions.push(`'${input.data.folderId.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}' in parents`);
+    else if (input.data.section === "shared") conditions.push("sharedWithMe = true");
+    else conditions.push(input.data.search ? "'me' in owners" : "'root' in parents");
+    const params = new URLSearchParams({ q: conditions.join(" and "), fields: "nextPageToken,files(id,name,mimeType,size,capabilities(canDownload))", pageSize: "50", orderBy: "folder,name", supportsAllDrives: "true", includeItemsFromAllDrives: "true" });
+    if (input.data.pageToken) params.set("pageToken", input.data.pageToken);
+    const response = await googleDriveFetch(token, `files?${params}`);
+    const data = await response.json() as { nextPageToken?: string; files?: { id: string; name: string; mimeType: string; size?: string; capabilities?: { canDownload?: boolean } }[] };
+    return { nextPageToken: data.nextPageToken ?? null, files: (data.files ?? []).map((file) => ({ id: file.id, name: file.name, mimeType: file.mimeType, size: file.size ? Number(file.size) : null, canDownload: file.capabilities?.canDownload !== false, supported: supportedGoogleFile(file.mimeType) })) };
+  } catch (error) {
+    if (error instanceof GoogleAccessError) {
+      if (error.reconnect && sourceAccount) await db.update(googleDriveAccounts).set({ reconnectRequired: true }).where(and(eq(googleDriveAccounts.userId, actor.id), eq(googleDriveAccounts.refreshToken, sourceAccount.refreshToken)));
+      return reply.code(error.reconnect ? 401 : 502).send({ error: error.message, reconnectRequired: error.reconnect });
+    }
+    throw error;
+  }
 });
 
 const roles = z.enum(["MANAGER", "PRODUCTION_HEAD", "PRODUCTION_EMPLOYEE"]);
@@ -1378,6 +1490,175 @@ app.post("/api/projects/:id/confidential/attachments", async (request, reply) =>
   }
 });
 
+const googleImportInput = z.object({ projectId: z.string().uuid(), requestId: z.string().uuid(), confidential: z.boolean(), files: z.array(z.object({ id: z.string().min(1).max(200), name: z.string().min(1).max(255) }).strict()).min(1).max(20) }).strict();
+const googleImportControllers = new Map<string, AbortController>();
+let googleImportTask: Promise<void> | undefined;
+let googleImportsStopping = false;
+
+async function googleImportAllowed(projectId: string, userId: string, confidential: boolean) {
+  const [actor] = await db.select({ id: users.id, role: users.role, active: users.active }).from(users).where(eq(users.id, userId));
+  if (!actor?.active) return false;
+  if (confidential) return (await db.transaction((tx) => confidentialProjectAccess(tx, projectId, userId))).canEdit;
+  const [project] = await db.select({ managerId: projects.managerId, archivedAt: projects.archivedAt }).from(projects).where(eq(projects.id, projectId));
+  return Boolean(project && !project.archivedAt && (actor.role === "ADMIN" || actor.role === "PRODUCTION_HEAD" || (actor.role === "MANAGER" && project.managerId === userId)));
+}
+
+async function runGoogleImport(id: string) {
+  const [job] = await db.update(googleDriveImports).set({ status: "RUNNING", error: null, bytesLoaded: 0, updatedAt: new Date() }).where(and(eq(googleDriveImports.id, id), eq(googleDriveImports.status, "PENDING"))).returning();
+  if (!job) return;
+  const controller = new AbortController();
+  googleImportControllers.set(id, controller);
+  const key = `local/${job.projectId}/${randomUUID()}`;
+  const pendingPath = resolve(pendingDir, `${id}.part`);
+  let stored = false, size = 0;
+  let sourceRefreshToken: string | undefined;
+  activeUploads += 1;
+  uploadingProjects.set(job.projectId, (uploadingProjects.get(job.projectId) ?? 0) + 1);
+  try {
+    if (!await googleImportAllowed(job.projectId, job.userId, job.confidential)) throw new Error("Доступ до об’єкта змінився.");
+    const [sourceAccount] = await db.select({ refreshToken: googleDriveAccounts.refreshToken }).from(googleDriveAccounts).where(eq(googleDriveAccounts.userId, job.userId));
+    if (!sourceAccount) throw new Error("Google Drive відключено під час імпорту.");
+    sourceRefreshToken = sourceAccount.refreshToken;
+    const token = await googleAccessToken(job.userId);
+    const metadataResponse = await googleDriveFetch(token, `files/${encodeURIComponent(job.fileId)}?fields=id,name,mimeType,size,capabilities(canDownload),trashed&supportsAllDrives=true`, controller.signal);
+    const metadata = await metadataResponse.json() as { id: string; name: string; mimeType: string; size?: string; capabilities?: { canDownload?: boolean }; trashed?: boolean };
+    if (metadata.trashed || metadata.capabilities?.canDownload === false || !supportedGoogleFile(metadata.mimeType)) throw new Error("Цей файл не можна завантажити з Google Drive.");
+    const exported = googleExport(metadata);
+    const name = safeDownloadName(exported.name, "file");
+    if (name.length > 255) throw new Error("Назва файла надто довга.");
+    const table = job.confidential ? confidentialAttachments : attachments;
+    const [usage] = await db.select({ total: sql<string>`coalesce(sum(${table.size}), 0)` }).from(table).where(and(eq(table.projectId, job.projectId), isNull(table.deletedAt)));
+    const remaining = attachmentLimit - Number(usage.total);
+    const expectedSize = metadata.size ? Number(metadata.size) : null;
+    if (remaining <= 0 || (expectedSize !== null && expectedSize > remaining)) throw new AttachmentLimitExceeded();
+    const disk = await statfs(attachmentDir);
+    if (disk.bavail * disk.bsize < Math.min(remaining, expectedSize ?? (exported.exportMimeType ? 10 * 1024 * 1024 : 0)) + reservedUploadBytes + 256 * 1024 * 1024) throw new Error("Недостатньо вільного місця для імпорту.");
+    const resource = exported.exportMimeType
+      ? `files/${encodeURIComponent(job.fileId)}/export?mimeType=${encodeURIComponent(exported.exportMimeType)}`
+      : `files/${encodeURIComponent(job.fileId)}?alt=media&supportsAllDrives=true`;
+    const response = await googleDriveFetch(token, resource, controller.signal);
+    if (!response.body) throw new Error("Google Drive не повернув файл.");
+    await mkdir(pendingDir, { recursive: true, mode: 0o700 });
+    let lastProgress = 0;
+    const counter = new Transform({ transform(chunk: Buffer, _encoding, callback) {
+      size += chunk.length;
+      if (size > remaining || (exported.exportMimeType && size > 10 * 1024 * 1024)) return callback(new AttachmentLimitExceeded());
+      if (size - lastProgress >= 4 * 1024 * 1024) {
+        lastProgress = size;
+        void db.update(googleDriveImports).set({ bytesLoaded: sql`greatest(${googleDriveImports.bytesLoaded}, ${size})`, size: expectedSize, updatedAt: new Date() }).where(and(eq(googleDriveImports.id, id), eq(googleDriveImports.status, "RUNNING"))).catch(() => undefined);
+      }
+      callback(null, chunk);
+    } });
+    await pipeline(Readable.fromWeb(response.body as unknown as import("node:stream/web").ReadableStream), counter, createWriteStream(pendingPath, { flags: "wx", mode: 0o600 }), { signal: controller.signal });
+    if (controller.signal.aborted) throw new Error("Імпорт скасовано.");
+    if (!await googleImportAllowed(job.projectId, job.userId, job.confidential)) throw new Error("Доступ до об’єкта змінився.");
+    const path = localAttachmentPath(key);
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await db.transaction(async (tx) => {
+      const [currentJob] = await tx.select({ status: googleDriveImports.status }).from(googleDriveImports).where(eq(googleDriveImports.id, id)).for("update");
+      if (currentJob?.status !== "RUNNING" || controller.signal.aborted) throw new Error("Імпорт скасовано.");
+      const [account] = await tx.select({ refreshToken: googleDriveAccounts.refreshToken, reconnectRequired: googleDriveAccounts.reconnectRequired }).from(googleDriveAccounts).where(eq(googleDriveAccounts.userId, job.userId)).for("share");
+      if (!account || account.reconnectRequired || account.refreshToken !== sourceAccount.refreshToken) throw new Error("Google-акаунт змінився під час імпорту. Спробуйте ще раз.");
+      const [actor] = await tx.select({ role: users.role, active: users.active }).from(users).where(eq(users.id, job.userId));
+      const [project] = await tx.select().from(projects).where(eq(projects.id, job.projectId)).for("update");
+      if (!actor?.active || !project || project.archivedAt) throw new AttachmentAccessChanged();
+      if (job.confidential) {
+        const permission = await confidentialProjectAccess(tx, job.projectId, job.userId);
+        if (!permission.canEdit) throw new AttachmentAccessChanged();
+        await tx.insert(projectConfidential).values({ projectId: job.projectId }).onConflictDoNothing();
+      } else if (!(actor.role === "ADMIN" || actor.role === "PRODUCTION_HEAD" || (actor.role === "MANAGER" && project.managerId === job.userId))) throw new AttachmentAccessChanged();
+      const [currentUsage] = await tx.select({ total: sql<string>`coalesce(sum(${table.size}), 0)` }).from(table).where(and(eq(table.projectId, job.projectId), isNull(table.deletedAt)));
+      if (Number(currentUsage.total) + size > attachmentLimit) throw new AttachmentLimitExceeded();
+      const [item] = job.confidential
+        ? await tx.insert(confidentialAttachments).values({ projectId: job.projectId, uploaderId: job.userId, name, storageKey: key, contentType: exported.mimeType, size }).returning()
+        : await tx.insert(attachments).values({ projectId: job.projectId, uploaderId: job.userId, name, storageKey: key, contentType: exported.mimeType, size }).returning();
+      await rename(pendingPath, path);
+      stored = true;
+      await tx.insert(audit).values({ actorId: job.userId, entityType: job.confidential ? "confidential_attachment" : "attachment", entityId: item.id, action: "CREATE" });
+      if (!job.confidential && project.confirmedAt && project.plannedStart) {
+        const crewIds = (await tx.select({ id: assignments.userId }).from(assignments).where(eq(assignments.projectId, project.id))).map((person) => person.id);
+        const recipients = await activeRecipients(tx, crewIds, job.userId);
+        const payload = await projectPayload(tx, project, [{ field: "Вкладення", before: null, after: item.name }]);
+        await createNotifications(tx, recipients.map((userId) => ({ userId, type: "PROJECT_ATTACHMENT_ADDED", projectId: project.id, subjectUserId: job.userId, payload, eventKey: `PROJECT_ATTACHMENT_ADDED:${item.id}:${userId}` })), size <= 50 * 1024 * 1024 ? [item.id] : []);
+      }
+      await tx.update(googleDriveImports).set({ status: "DONE", name, bytesLoaded: size, size, attachmentId: item.id, updatedAt: new Date() }).where(eq(googleDriveImports.id, id));
+    });
+    void scheduleAttachmentProcessing();
+  } catch (error) {
+    if (stored) await deleteStoredAttachment(key).catch(() => undefined);
+    const [current] = await db.select({ status: googleDriveImports.status }).from(googleDriveImports).where(eq(googleDriveImports.id, id));
+    if (current?.status === "RUNNING") {
+      const message = error instanceof AttachmentLimitExceeded ? "Файл перевищує доступний ліміт вкладень або експорту Google (10 МБ)." : error instanceof Error ? error.message : "Не вдалося імпортувати файл.";
+      await db.update(googleDriveImports).set({ status: "FAILED", error: message.slice(0, 300), updatedAt: new Date() }).where(and(eq(googleDriveImports.id, id), eq(googleDriveImports.status, "RUNNING")));
+      if (error instanceof GoogleAccessError && error.reconnect && sourceRefreshToken) await db.update(googleDriveAccounts).set({ reconnectRequired: true }).where(and(eq(googleDriveAccounts.userId, job.userId), eq(googleDriveAccounts.refreshToken, sourceRefreshToken)));
+    }
+  } finally {
+    await rm(pendingPath, { force: true }).catch(() => undefined);
+    googleImportControllers.delete(id);
+    activeUploads -= 1;
+    const count = (uploadingProjects.get(job.projectId) ?? 1) - 1;
+    if (count > 0) uploadingProjects.set(job.projectId, count); else uploadingProjects.delete(job.projectId);
+  }
+}
+
+function scheduleGoogleImports() {
+  if (googleImportTask) return;
+  googleImportTask = (async () => {
+    while (!googleImportsStopping) {
+      const [job] = await db.select({ id: googleDriveImports.id, projectId: googleDriveImports.projectId }).from(googleDriveImports).where(eq(googleDriveImports.status, "PENDING")).orderBy(googleDriveImports.createdAt).limit(1);
+      if (!job) return;
+      if (activeUploads >= 4 || (uploadingProjects.get(job.projectId) ?? 0) >= 2) { await new Promise((resolve) => setTimeout(resolve, 500)); continue; }
+      await runGoogleImport(job.id);
+    }
+  })().catch(() => app.log.error("Не вдалося обробити чергу імпорту Google Drive")).finally(() => { googleImportTask = undefined; });
+}
+
+app.post("/api/google/imports", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const input = googleImportInput.safeParse(request.body);
+  if (!input.success) return reply.code(400).send({ error: "Некоректні файли для імпорту." });
+  if (!await googleImportAllowed(input.data.projectId, actor.id, input.data.confidential)) return reply.code(403).send({ error: "Недостатньо прав." });
+  const [account] = await db.select({ reconnectRequired: googleDriveAccounts.reconnectRequired }).from(googleDriveAccounts).where(eq(googleDriveAccounts.userId, actor.id));
+  if (!account || account.reconnectRequired) return reply.code(409).send({ error: "Підключіть Google Drive повторно." });
+  for (const file of input.data.files) await db.insert(googleDriveImports).values({ userId: actor.id, projectId: input.data.projectId, requestId: input.data.requestId, fileId: file.id, name: file.name, confidential: input.data.confidential }).onConflictDoNothing();
+  const jobs = await db.select({ id: googleDriveImports.id, fileId: googleDriveImports.fileId, name: googleDriveImports.name, status: googleDriveImports.status, bytesLoaded: googleDriveImports.bytesLoaded, size: googleDriveImports.size, error: googleDriveImports.error, confidential: googleDriveImports.confidential }).from(googleDriveImports).where(and(eq(googleDriveImports.userId, actor.id), eq(googleDriveImports.requestId, input.data.requestId), eq(googleDriveImports.projectId, input.data.projectId), eq(googleDriveImports.confidential, input.data.confidential)));
+  scheduleGoogleImports();
+  return reply.code(202).send({ jobs });
+});
+
+app.get("/api/google/imports", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const parsed = z.object({ projectId: z.string().uuid() }).safeParse(request.query);
+  if (!parsed.success || !await attachmentAccess(parsed.data.projectId, actor, false)) return reply.code(403).send({ error: "Недостатньо прав." });
+  const canViewConfidential = (await db.transaction((tx) => confidentialProjectAccess(tx, parsed.data.projectId, actor.id))).canView;
+  return db.select({ id: googleDriveImports.id, fileId: googleDriveImports.fileId, name: googleDriveImports.name, status: googleDriveImports.status, bytesLoaded: googleDriveImports.bytesLoaded, size: googleDriveImports.size, error: googleDriveImports.error, confidential: googleDriveImports.confidential }).from(googleDriveImports).where(and(eq(googleDriveImports.userId, actor.id), eq(googleDriveImports.projectId, parsed.data.projectId), ...(canViewConfidential ? [] : [eq(googleDriveImports.confidential, false)]))).orderBy(sql`${googleDriveImports.createdAt} desc`).limit(100);
+});
+
+app.post("/api/google/imports/:id/cancel", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const parsed = uuidParam.safeParse(request.params);
+  if (!parsed.success) return reply.code(400).send({ error: "Некоректний ідентифікатор." });
+  await db.update(googleDriveImports).set({ status: "CANCELED", updatedAt: new Date() }).where(and(eq(googleDriveImports.id, parsed.data.id), eq(googleDriveImports.userId, actor.id), inArray(googleDriveImports.status, ["PENDING", "RUNNING"])));
+  googleImportControllers.get(parsed.data.id)?.abort();
+  return { ok: true };
+});
+
+app.post("/api/google/imports/:id/retry", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const parsed = uuidParam.safeParse(request.params);
+  if (!parsed.success) return reply.code(400).send({ error: "Некоректний ідентифікатор." });
+  const [job] = await db.select().from(googleDriveImports).where(and(eq(googleDriveImports.id, parsed.data.id), eq(googleDriveImports.userId, actor.id)));
+  if (!job) return reply.code(404).send({ error: "Імпорт не знайдено." });
+  if (!await googleImportAllowed(job.projectId, actor.id, job.confidential)) return reply.code(403).send({ error: "Недостатньо прав." });
+  await db.update(googleDriveImports).set({ status: "PENDING", error: null, bytesLoaded: 0, updatedAt: new Date() }).where(and(eq(googleDriveImports.id, job.id), inArray(googleDriveImports.status, ["FAILED", "CANCELED"])));
+  scheduleGoogleImports();
+  return { ok: true };
+});
+
 app.get("/api/projects/:id/confidential/attachments/:attachmentId/thumbnail", async (request, reply) => {
   const actor = await currentUser(request.cookies[sessionCookie]);
   if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
@@ -1682,10 +1963,12 @@ const cleanupTimer = setInterval(() => {
   void pool.query("delete from sessions where created_at <= now() - interval '365 days'").catch(() => app.log.error("Не вдалося очистити прострочені сесії"));
   void pool.query("delete from telegram_link_tokens where expires_at < now() - interval '1 day' or used_at < now() - interval '1 day'").catch(() => app.log.error("Не вдалося очистити токени Telegram"));
   void pool.query("delete from browser_auth_tokens where expires_at < now() - interval '1 day' or used_at < now() - interval '1 day'").catch(() => app.log.error("Не вдалося очистити одноразові посилання браузера"));
+  void pool.query("delete from google_oauth_states where expires_at < now() - interval '1 day' or used_at < now() - interval '1 day'").catch(() => app.log.error("Не вдалося очистити стани Google OAuth"));
 }, 60_000);
 const attachmentProcessingTimer = setInterval(() => { void scheduleAttachmentProcessing(); }, 5 * 60_000);
 const telegramTimer = setInterval(() => { void deliverTelegramNotifications(); }, 5_000);
-app.addHook("onClose", async () => { clearInterval(cleanupTimer); clearInterval(attachmentProcessingTimer); clearInterval(telegramTimer); await cleanupTask; await attachmentProcessingTask; await telegramDeliveryTask; storage?.destroy(); await pool.end(); });
+const googleImportTimer = setInterval(scheduleGoogleImports, 5_000);
+app.addHook("onClose", async () => { googleImportsStopping = true; for (const controller of googleImportControllers.values()) controller.abort(); clearInterval(cleanupTimer); clearInterval(attachmentProcessingTimer); clearInterval(telegramTimer); clearInterval(googleImportTimer); await googleImportTask; await cleanupTask; await attachmentProcessingTask; await telegramDeliveryTask; storage?.destroy(); await pool.end(); });
 void scheduleCleanup();
 void scheduleAttachmentProcessing();
 void deliverTelegramNotifications();
@@ -1723,8 +2006,14 @@ try {
   await pool.query("select notification_id from telegram_attachment_deliveries limit 0");
   await pool.query("select storage_key from storage_deletion_jobs limit 0");
   await pool.query("select token_hash from browser_auth_tokens limit 0");
+  await pool.query("select user_id from google_drive_accounts limit 0");
+  await pool.query("select state_hash from google_oauth_states limit 0");
+  await pool.query("select id from google_drive_imports limit 0");
   startupStage = "server";
   await app.listen({ host: process.env.HOST || "127.0.0.1", port: Number(process.env.PORT || 3000) });
+  const staleImports = await db.update(googleDriveImports).set({ status: "FAILED", error: "Імпорт перервано перезапуском сервера. Спробуйте ще раз.", updatedAt: new Date() }).where(eq(googleDriveImports.status, "RUNNING")).returning({ id: googleDriveImports.id });
+  for (const item of staleImports) await rm(resolve(pendingDir, `${item.id}.part`), { force: true }).catch(() => undefined);
+  scheduleGoogleImports();
   if (telegramToken && telegramWebhookUrl && telegramWebhookSecret) {
     try {
       await telegramRequest("setWebhook", { url: telegramWebhookUrl, secret_token: telegramWebhookSecret, allowed_updates: ["message"] });

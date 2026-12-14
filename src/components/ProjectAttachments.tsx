@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronLeft, ChevronRight, Download, Ellipsis, File, FileArchive, FileImage, FileText, Pencil, Trash2, Upload, X } from "lucide-react";
-import { type Attachment } from "@/lib/api";
+import { type Attachment, type GoogleDriveFile } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FileSelection } from "@/components/FileSelection";
 import { PdfViewer } from "@/components/PdfViewer";
 import { canUseNativeDownload, downloadFile } from "@/lib/download";
+import { GoogleDrivePicker } from "@/components/GoogleDrivePicker";
 
 type PreviewItem = { id: string; name: string; contentType: string; url: string; thumbnailUrl: string; saved: boolean };
 
@@ -23,7 +24,7 @@ function fileCount(count: number) {
   return `${count} ${word}`;
 }
 
-export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, canRename = true, busy, attachmentUrl, archiveUrl, onUpload, onRename, onDelete, title = "Вкладення", emptyText = "До об’єкта ще не додано файлів.", pendingFiles, onPendingFilesChange, pendingDeleteIds, onPendingDeleteChange, activeAttachmentId, onOpenAttachment, onReplaceAttachment, onCloseAttachment }: {
+export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, canRename = true, busy, attachmentUrl, archiveUrl, onUpload, onRename, onDelete, title = "Вкладення", emptyText = "До об’єкта ще не додано файлів.", pendingFiles, onPendingFilesChange, pendingGoogleFiles, onPendingGoogleChange, pendingDeleteIds, onPendingDeleteChange, activeAttachmentId, onOpenAttachment, onReplaceAttachment, onCloseAttachment }: {
   attachments: Attachment[];
   projectId: string;
   canAdd: boolean;
@@ -39,6 +40,8 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
   emptyText?: string;
   pendingFiles?: { id: string; file: File }[];
   onPendingFilesChange?: (files: { id: string; file: File }[]) => void;
+  pendingGoogleFiles?: GoogleDriveFile[];
+  onPendingGoogleChange?: (files: GoogleDriveFile[]) => void;
   pendingDeleteIds?: string[];
   onPendingDeleteChange?: (ids: string[]) => void;
   activeAttachmentId?: string | null;
@@ -49,6 +52,7 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
   const input = useRef<HTMLInputElement>(null);
   const [preparing, setPreparing] = useState(false);
   const [downloadError, setDownloadError] = useState("");
+  const [googleOpen, setGoogleOpen] = useState(false);
   const touchStart = useRef<number | null>(null);
   const visibleAttachments = useMemo(() => pendingDeleteIds ? attachments.filter((attachment) => !pendingDeleteIds.includes(attachment.id)) : attachments, [attachments, pendingDeleteIds]);
   const previewItems = useMemo<PreviewItem[]>(() => [
@@ -87,7 +91,7 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
     }
     return () => controllers.forEach((controller) => controller.abort());
   }, [preview?.id, previewIndex, previewItems]);
-  const visibleFileCount = visibleAttachments.length + (pendingFiles?.length ?? 0);
+  const visibleFileCount = visibleAttachments.length + (pendingFiles?.length ?? 0) + (pendingGoogleFiles?.length ?? 0);
   const downloadAll = async () => {
     setPreparing(true); setDownloadError("");
     const url = archiveUrl(projectId);
@@ -119,10 +123,12 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
           if (pendingFiles && onPendingFilesChange) onPendingFilesChange([...pendingFiles, ...files.map((file) => ({ id: crypto.randomUUID(), file }))]);
           else void onUpload(files);
         }
-      }} /><Button type="button" variant="outline" disabled={busy} onClick={() => input.current?.click()}><Upload data-icon="inline-start" />{busy ? "Завантаження…" : "Додати файли"}</Button></>}</div>
+      }} /><Button type="button" variant="outline" disabled={busy} onClick={() => input.current?.click()}><Upload data-icon="inline-start" />З пристрою</Button>{onPendingGoogleChange && <Button type="button" variant="outline" disabled={busy} onClick={() => setGoogleOpen(true)}>Google Drive</Button>}</>}</div>
     </div>
-    {visibleAttachments.length ? <div className={`attachments-list${visibleAttachments.length > 9 ? " attachments-list-scroll" : ""}`}>{visibleAttachments.map((attachment) => <AttachmentTile key={attachment.id} attachment={attachment} url={attachmentUrl(projectId, attachment.id)} editable={canDelete(attachment)} renameable={canRename && canDelete(attachment)} busy={busy} onPreview={() => onOpenAttachment?.(attachment.id)} onRename={onRename} onDelete={onPendingDeleteChange ? async (file) => onPendingDeleteChange([...pendingDeleteIds ?? [], file.id]) : onDelete} />)}</div> : pendingFiles?.length ? null : <div className="attachments-empty"><File /><span>{emptyText}</span></div>}
+    {visibleAttachments.length ? <div className={`attachments-list${visibleAttachments.length > 9 ? " attachments-list-scroll" : ""}`}>{visibleAttachments.map((attachment) => <AttachmentTile key={attachment.id} attachment={attachment} url={attachmentUrl(projectId, attachment.id)} editable={canDelete(attachment)} renameable={canRename && canDelete(attachment)} busy={busy} onPreview={() => onOpenAttachment?.(attachment.id)} onRename={onRename} onDelete={onPendingDeleteChange ? async (file) => onPendingDeleteChange([...pendingDeleteIds ?? [], file.id]) : onDelete} />)}</div> : pendingFiles?.length || pendingGoogleFiles?.length ? null : <div className="attachments-empty"><File /><span>{emptyText}</span></div>}
     {pendingFiles && onPendingFilesChange && <FileSelection id={`pending-attachments-${projectId}`} files={pendingFiles.map((item) => item.file)} fileIds={pendingFiles.map((item) => item.id)} disabled={busy} onChange={(files, ids) => { if (activeAttachmentId && pendingFiles.some((item) => item.id === activeAttachmentId) && !ids?.includes(activeAttachmentId)) onCloseAttachment?.(); onPendingFilesChange(files.map((file, index) => ({ id: ids?.[index] ?? crypto.randomUUID(), file }))); }} onPreview={(index) => onOpenAttachment?.(pendingFiles[index].id)} showPicker={false} />}
+    {pendingGoogleFiles?.map((file) => <div className="google-import-row" key={file.id}><span>{file.name} · Google Drive · Після збереження</span><Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => onPendingGoogleChange?.(pendingGoogleFiles.filter((item) => item.id !== file.id))}>Прибрати</Button></div>)}
+    {onPendingGoogleChange && <GoogleDrivePicker open={googleOpen} onClose={() => setGoogleOpen(false)} onSelect={(files) => onPendingGoogleChange([...pendingGoogleFiles ?? [], ...files.filter((file) => !pendingGoogleFiles?.some((item) => item.id === file.id))])} />}
     {downloadError && <p className="form-error" role="alert">{downloadError}</p>}
     {preview && createPortal(<div className="attachment-viewer" role="dialog" aria-modal="true" aria-label={`Перегляд ${preview.name}`} onClick={closePreview} onTouchStart={(event) => { const start = event.changedTouches[0]?.clientX; touchStart.current = start !== undefined && start > 25 ? start : null; }} onTouchEnd={(event) => { const end = event.changedTouches[0]?.clientX; if (touchStart.current !== null && end !== undefined && Math.abs(end - touchStart.current) > 50) movePreview(end > touchStart.current ? -1 : 1); touchStart.current = null; }}>
       <div className="attachment-viewer-panel" onClick={(event) => event.stopPropagation()}>

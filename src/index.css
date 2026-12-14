@@ -1055,6 +1055,24 @@ body {
 .production-month-legend { display: flex; flex-wrap: wrap; gap: 16px; color: #687b8e; font-size: 12px; }
 .production-month-legend span { display: flex; align-items: center; gap: 6px; }
 .production-month-legend i { width: 12px; height: 12px; border-radius: 3px; }
+.google-account { display: grid; gap: 10px; padding: 14px; border: 1px solid #d7e5f2; border-radius: 10px; background: #f7fbff; }
+.google-account p { margin: 4px 0 0; color: #536a7e; font-size: 13px; overflow-wrap: anywhere; }
+.google-account-actions, .google-picker-tabs, .google-picker-search, .google-connect-ready { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.google-picker { width: min(100%, 680px); }
+.google-picker-tabs button { flex: 1 1 180px; }
+.google-picker-search input { min-width: 0; flex: 1 1 180px; }
+.google-picker-list { max-height: min(42vh, 360px); overflow-y: auto; border: 1px solid #d7e5f2; border-radius: 8px; }
+.google-picker-file { width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 0; border-bottom: 1px solid #edf1f4; color: #173a58; background: #fff; text-align: left; cursor: pointer; }
+.google-picker-file:last-child { border-bottom: 0; }
+.google-picker-file:hover { background: #f1f7fc; }
+.google-picker-file span { min-width: 0; display: grid; gap: 3px; }
+.google-picker-file strong { overflow-wrap: anywhere; }
+.google-picker-file small { color: #687b8e; overflow-wrap: anywhere; }
+.google-picker-empty { margin: 0; padding: 20px; color: #687b8e; text-align: center; }
+.google-imports { display: grid; gap: 8px; padding: 12px; border: 1px solid #d7e5f2; border-radius: 10px; background: #fff; }
+.google-import-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+.google-import-row > span { min-width: 0; overflow-wrap: anywhere; }
+.google-import-row > div { display: flex; flex-wrap: wrap; gap: 6px; }
 @media (max-width: 760px) {
   .month-controls { width: 100%; }
   .month-controls strong { min-width: 120px; }
@@ -1071,6 +1089,8 @@ body {
   .production-month-event-extra { display: none; }
   .production-month-event-manager-label { display: none; }
   .production-month-event > span > strong, .production-month-event-manager { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .google-picker { width: 100%; }
+  .google-picker-list { max-height: 38dvh; }
 }
 
 /* Keep the 2026 theme authoritative over legacy component rules. */

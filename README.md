@@ -15,6 +15,8 @@ npm run dev
 
 Адміністратора створюють лише в порожній базі; код показується тільки в інтерактивному терміналі. Не зберігайте його в журналах.
 
+Інструкція для підключення Google Drive й локального тестування: [docs/google-drive.md](docs/google-drive.md).
+
 ## Підготовка до розгортання
 
 `npm run build` збирає вебінтерфейс у `dist`, `npm run api:build` — сервер у `dist-api`. Для сервера доступні `npm run db:migrate:production`, `npm run api:bootstrap-admin:production` і `npm run api:start`. Вони запускаються з кореня проєкту. Перевірка доступності API та PostgreSQL: `GET /api/health`.
