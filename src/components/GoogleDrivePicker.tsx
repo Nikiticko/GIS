@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowLeft, ExternalLink, Folder, HardDrive, Search, Share2 } from "lucide-react";
+import { ArrowLeft, Folder, HardDrive, Search, Share2 } from "lucide-react";
 import { api, ApiError, type GoogleDriveFile, type GoogleDriveStatus } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -17,7 +17,6 @@ export function GoogleDriveAccount({ onStatus }: { onStatus?: (status: GoogleDri
     try {
       const next = await api.googleStatus();
       setStatus(next); onStatus?.(next); setError("");
-      if (next.connected && !next.reconnectRequired) setPreparedUrl("");
     } catch (reason) { setError(errorText(reason)); }
   }, [onStatus]);
   useEffect(() => {
@@ -31,23 +30,67 @@ export function GoogleDriveAccount({ onStatus }: { onStatus?: (status: GoogleDri
     window.addEventListener("google-drive-status-changed", focus);
     return () => { channel?.close(); document.removeEventListener("visibilitychange", visible); window.removeEventListener("focus", focus); window.removeEventListener("google-drive-status-changed", focus); };
   }, [refresh]);
-  async function prepare() {
+  const prepareTelegram = useCallback(async () => {
     setPending(true); setError("");
     try {
-      const { url } = await api.googleConnect(window.location.pathname + window.location.search, isTelegram());
+      const { url } = await api.googleConnect(window.location.pathname + window.location.search, true);
       setPreparedUrl(url);
-    } catch (reason) { setError(errorText(reason)); }
-    finally { setPending(false); }
-  }
-  function openAuthorization() {
-    if (!preparedUrl) return;
-    if (isTelegram() && window.Telegram?.WebApp.openLink) window.Telegram.WebApp.openLink(preparedUrl);
-    else {
-      const tab = window.open(preparedUrl, "_blank");
-      if (!tab) { setError("Дозвольте відкриття нового вікна та повторіть спробу."); return; }
-      tab.opener = null;
+      console.info("[Google Drive] Посилання для авторизації готове.");
+    } catch (reason) {
+      setPreparedUrl("");
+      setError(errorText(reason));
+      console.warn("[Google Drive] Не вдалося підготувати авторизацію.", { status: reason instanceof ApiError ? reason.status : null });
+    } finally { setPending(false); }
+  }, []);
+  useEffect(() => {
+    if (!isTelegram() || !status?.configured) return;
+    void prepareTelegram();
+    const timer = window.setInterval(() => { void prepareTelegram(); }, 8 * 60_000);
+    const visible = () => { if (document.visibilityState === "visible") void prepareTelegram(); };
+    document.addEventListener("visibilitychange", visible);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", visible); };
+  }, [status?.configured, prepareTelegram]);
+  async function openAuthorization() {
+    setError("");
+    if (isTelegram()) {
+      if (!preparedUrl) { setError("Посилання ще готується. Спробуйте за мить."); return; }
+      if (!window.Telegram?.WebApp.openLink) { setError("Telegram не підтримує відкриття зовнішнього браузера. Оновіть застосунок Telegram."); return; }
+      try {
+        window.Telegram.WebApp.openLink(preparedUrl);
+        console.info("[Google Drive] Авторизацію відкрито через Telegram WebApp.");
+        setPreparedUrl("");
+        void prepareTelegram();
+      } catch {
+        setError("Telegram не зміг відкрити браузер. Спробуйте ще раз.");
+        console.warn("[Google Drive] Telegram WebApp.openLink завершився помилкою.");
+      }
+      return;
     }
-    setPreparedUrl("");
+    let tab: Window | null = null;
+    try {
+      tab = window.open("about:blank", "_blank");
+      if (!tab) throw new Error("Браузер заблокував нову вкладку. Дозвольте спливні вікна для GIS Calendar і повторіть спробу.");
+      tab.opener = null;
+      tab.document.title = "Google Drive — GIS Calendar";
+      tab.document.body.textContent = "Відкриваємо авторизацію Google…";
+    } catch (reason) {
+      tab?.close();
+      setError(errorText(reason));
+      console.warn("[Google Drive] Браузер не відкрив вкладку авторизації.");
+      return;
+    }
+    setPending(true);
+    try {
+      const { url } = await api.googleConnect(window.location.pathname + window.location.search, false);
+      if (new URL(url).origin !== "https://accounts.google.com") throw new Error("Некоректне посилання Google OAuth.");
+      if (tab.closed) throw new Error("Вкладку авторизації закрито. Спробуйте ще раз.");
+      tab.location.replace(url);
+      console.info("[Google Drive] Авторизацію відкрито в окремій вкладці.");
+    } catch (reason) {
+      tab.close();
+      setError(errorText(reason));
+      console.warn("[Google Drive] Не вдалося почати авторизацію.", { status: reason instanceof ApiError ? reason.status : null });
+    } finally { setPending(false); }
   }
   async function disconnect() {
     if (!window.confirm("Відключити Google Drive?")) return;
@@ -58,8 +101,7 @@ export function GoogleDriveAccount({ onStatus }: { onStatus?: (status: GoogleDri
   }
   return <section className="google-account">
     <div><strong>Google Drive</strong><p>{!status ? "Перевіряємо підключення…" : !status.configured ? "Інтеграцію не налаштовано на сервері." : status.reconnectRequired ? "Доступ втрачено. Підключіть акаунт повторно." : status.connected ? `Підключено: ${status.email}` : "Не підключено"}</p></div>
-    {status?.configured && <div className="google-account-actions"><Button type="button" variant="outline" disabled={pending} onClick={() => void prepare()}>{pending ? "Готуємо…" : status.connected ? "Змінити акаунт" : "Підключити Google Drive"}</Button>{status.connected && <Button type="button" variant="outline" disabled={pending} onClick={() => void disconnect()}>Відключити</Button>}</div>}
-    {preparedUrl && <div className="google-connect-ready"><p>Авторизація Google відкриється в окремому браузері. Поверніться до GIS після підключення.</p><Button type="button" onClick={openAuthorization}><ExternalLink data-icon="inline-start" />Продовжити в браузері</Button></div>}
+    {status?.configured && <div className="google-account-actions"><Button type="button" variant="outline" disabled={pending || (isTelegram() && !preparedUrl)} onClick={() => void openAuthorization()}>{pending ? "Готуємо…" : status.connected ? "Змінити акаунт" : "Підключити Google Drive"}</Button>{status.connected && <Button type="button" variant="outline" disabled={pending} onClick={() => void disconnect()}>Відключити</Button>}</div>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </section>;
 }

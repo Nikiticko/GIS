@@ -329,9 +329,9 @@ app.post("/api/auth/browser-redeem", async (request, reply) => {
 
 const googleOAuthInput = z.object({ returnPath: z.string().max(500).regex(/^\/(?!\/)[^\\]*$/), telegram: z.boolean() }).strict();
 const googleStateHash = (state: string) => createHash("sha256").update(state).digest("hex");
-const googleOAuthResult = (ok: boolean, telegram: boolean, returnPath: string) => {
+const googleOAuthResult = (ok: boolean, telegram: boolean, returnPath: string, failure?: string) => {
   const link = telegram && telegramUsername ? `https://t.me/${telegramUsername}?startapp` : returnPath;
-  const message = ok ? "Google Drive підключено. Поверніться до GIS Calendar." : "Не вдалося підключити Google Drive. Спробуйте ще раз у GIS Calendar.";
+  const message = ok ? "Google Drive підключено. Поверніться до GIS Calendar." : failure ?? "Не вдалося підключити Google Drive. Спробуйте ще раз у GIS Calendar.";
   return `<!doctype html><html lang="uk"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Google Drive — GIS Calendar</title><body data-success="${ok ? "1" : "0"}" data-telegram="${telegram ? "1" : "0"}" style="font:16px system-ui;padding:24px;max-width:480px;margin:auto"><h1>${message}</h1><p><a id="return" href="${link.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">${telegram ? "Повернутися до Telegram" : "Повернутися до GIS Calendar"}</a></p><script src="/google-oauth-result.js" defer></script></body></html>`;
 };
 
@@ -351,6 +351,7 @@ app.post("/api/google/oauth/start", async (request, reply) => {
   if (!input.success) return reply.code(400).send({ error: "Некоректна сторінка повернення." });
   const state = randomBytes(32).toString("base64url"), verifier = randomBytes(48).toString("base64url");
   await db.insert(googleOAuthStates).values({ stateHash: googleStateHash(state), userId: actor.id, verifier: encryptGoogleSecret(verifier, config.key), returnPath: input.data.returnPath, telegram: input.data.telegram, expiresAt: new Date(Date.now() + 10 * 60_000) });
+  request.log.info({ surface: input.data.telegram ? "telegram" : "browser" }, "Google OAuth prepared");
   return { url: googleAuthorizationUrl(config, state, verifier) };
 });
 
@@ -361,22 +362,26 @@ app.get("/api/google/oauth/callback", async (request, reply) => {
   const config = googleConfig();
   if (!config) return reply.code(503).type("text/html").send(googleOAuthResult(false, false, "/"));
   const [state] = await db.update(googleOAuthStates).set({ usedAt: new Date() }).where(and(eq(googleOAuthStates.stateHash, googleStateHash(query.data.state)), isNull(googleOAuthStates.usedAt), gt(googleOAuthStates.expiresAt, new Date()))).returning();
-  if (!state) return reply.code(400).type("text/html").send(googleOAuthResult(false, false, "/"));
-  if (query.data.error || !query.data.code) return reply.code(400).type("text/html").send(googleOAuthResult(false, state.telegram, state.returnPath));
+  if (!state) { request.log.warn("Google OAuth state expired or already used"); return reply.code(400).type("text/html").send(googleOAuthResult(false, false, "/", "Посилання Google застаріло або вже використане. Почніть підключення знову в GIS Calendar.")); }
+  if (query.data.error || !query.data.code) { request.log.warn("Google OAuth authorization was declined"); return reply.code(400).type("text/html").send(googleOAuthResult(false, state.telegram, state.returnPath, "Доступ до Google Drive не надано. Почніть підключення знову в GIS Calendar.")); }
   const [actor] = await db.select({ active: users.active }).from(users).where(eq(users.id, state.userId));
   if (!actor?.active) return reply.code(403).type("text/html").send(googleOAuthResult(false, state.telegram, state.returnPath));
+  let oauthStage = "token_exchange";
   try {
     const tokens = await exchangeGoogleCode(config, query.data.code, decryptGoogleSecret(state.verifier, config.key));
     if (!tokens.access_token || !tokens.refresh_token || !tokens.scope?.split(" ").includes("https://www.googleapis.com/auth/drive.readonly")) throw new GoogleAccessError(false, "Google не надав потрібного доступу.");
+    oauthStage = "account_profile";
     const about = await googleDriveFetch(tokens.access_token, "about?fields=user(emailAddress)");
     const profile = await about.json() as { user?: { emailAddress?: string } };
     if (!profile.user?.emailAddress) throw new GoogleAccessError(false, "Не вдалося отримати адресу Google-акаунта.");
+    oauthStage = "account_save";
     const [old] = await db.select({ refreshToken: googleDriveAccounts.refreshToken }).from(googleDriveAccounts).where(eq(googleDriveAccounts.userId, state.userId));
     await db.insert(googleDriveAccounts).values({ userId: state.userId, email: profile.user.emailAddress, accessToken: encryptGoogleSecret(tokens.access_token, config.key), refreshToken: encryptGoogleSecret(tokens.refresh_token, config.key), accessExpiresAt: new Date(Date.now() + Math.max(60, tokens.expires_in ?? 3600) * 1000), reconnectRequired: false }).onConflictDoUpdate({ target: googleDriveAccounts.userId, set: { email: profile.user.emailAddress, accessToken: encryptGoogleSecret(tokens.access_token, config.key), refreshToken: encryptGoogleSecret(tokens.refresh_token, config.key), accessExpiresAt: new Date(Date.now() + Math.max(60, tokens.expires_in ?? 3600) * 1000), reconnectRequired: false, updatedAt: new Date() } });
     if (old && decryptGoogleSecret(old.refreshToken, config.key) !== tokens.refresh_token) void revokeGoogleToken(decryptGoogleSecret(old.refreshToken, config.key)).catch(() => undefined);
     return reply.type("text/html").send(googleOAuthResult(true, state.telegram, state.returnPath));
-  } catch {
-    return reply.code(400).type("text/html").send(googleOAuthResult(false, state.telegram, state.returnPath));
+  } catch (error) {
+    request.log.warn({ oauthStage }, "Google OAuth callback failed");
+    return reply.code(400).type("text/html").send(googleOAuthResult(false, state.telegram, state.returnPath, error instanceof GoogleAccessError ? error.message : undefined));
   }
 });
 
