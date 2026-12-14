@@ -83,20 +83,33 @@ if (( pending_count > 0 )) && [[ "$rollback_safe" != 1 ]]; then
   exit 1
 fi
 rollback_image() {
-  local service=$1 container image id tag
+  local service=$1 container image id tag recovery_ref source_label image_label
   container=$("${compose[@]}" ps -q "$service")
   [[ -n "$container" ]] || { echo "Немає запущеного контейнера $service для безпечного відновлення" >&2; return 1; }
+  container=$(docker inspect --type container --format '{{.Id}}' "$container")
   image=$(docker inspect --type container --format '{{.Image}}' "$container")
   [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "Некоректний ID образу $service" >&2; return 1; }
-  id=$(docker image inspect --format '{{.Id}}' "$image") || {
-    echo "Образ контейнера $service ($image) відсутній локально. Оновлення зупинено до відновлення образу для відкату." >&2
-    return 1
-  }
-  [[ "$id" == "$image" ]] || { echo "ID образу $service не збігається" >&2; return 1; }
-  tag="rollback-${image#sha256:}"
-  docker image tag "$image" "$image_prefix/gis-$service:$tag"
-  [[ "$(docker image inspect --format '{{.Id}}' "$image_prefix/gis-$service:$tag")" == "$image" ]] || return 1
-  if [[ "$service" == api ]]; then rollback_api_tag=$tag; else rollback_web_tag=$tag; fi
+  if id=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
+    [[ "$id" == "$image" ]] || { echo "ID образу $service не збігається" >&2; return 1; }
+  else
+    recovery_ref="$image_prefix/gis-$service:recovered-${image#sha256:}"
+    id=$(docker image inspect --format '{{.Id}}' "$recovery_ref" 2>/dev/null) || {
+      echo "Образ $service ($image) відсутній. Потрібен перевірений локальний знімок працюючого контейнера." >&2
+      return 1
+    }
+    source_label=$(docker image inspect --format '{{index .Config.Labels "gis.rollback.source_container"}}' "$recovery_ref")
+    image_label=$(docker image inspect --format '{{index .Config.Labels "gis.rollback.source_image"}}' "$recovery_ref")
+    [[ "$source_label" == "$container" && "$image_label" == "$image" ]] || {
+      echo "Знімок $service не відповідає поточному контейнеру та його образу" >&2
+      return 1
+    }
+    echo "$(date -Is) Використано локальний знімок контейнера $service для відкату" >&2
+  fi
+  [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+  tag="rollback-${id#sha256:}"
+  docker image tag "$id" "$image_prefix/gis-$service:$tag"
+  [[ "$(docker image inspect --format '{{.Id}}' "$image_prefix/gis-$service:$tag")" == "$id" ]] || return 1
+  if [[ "$service" == api ]]; then rollback_api_tag=$tag; rollback_api_source=$image; rollback_api_id=$id; else rollback_web_tag=$tag; rollback_web_source=$image; rollback_web_id=$id; fi
 }
 stage "закріплення образів для відкату" rollback_image api
 stage "закріплення образів web для відкату" rollback_image web
@@ -121,7 +134,7 @@ if (( pending_count > 0 )); then
 fi
 
 update_service() {
-  local service=$1 previous=$2 current_id desired_id started=$SECONDS
+  local service=$1 previous=$2 source_id=$3 rollback_id=$4 current_id desired_id started=$SECONDS
   current_id=$(docker inspect --type container --format '{{.Image}}' "$("${compose[@]}" ps -q "$service")")
   desired_id=$(docker image inspect "$image_prefix/gis-$service:$revision" --format '{{.Id}}')
   if [[ -n "$current_id" && "$current_id" == "$desired_id" ]]; then
@@ -129,7 +142,7 @@ update_service() {
     return 0
   fi
   [[ "$previous" =~ ^rollback-[a-f0-9]{64}$ ]] || { echo "Немає перевіреного образу відкату $service" >&2; return 1; }
-  [[ "$(docker image inspect --format '{{.Id}}' "$image_prefix/gis-$service:$previous")" == "$current_id" ]] || { echo "Образ відкату $service змінився" >&2; return 1; }
+  [[ "$current_id" == "$source_id" && "$(docker image inspect --format '{{.Id}}' "$image_prefix/gis-$service:$previous")" == "$rollback_id" ]] || { echo "Контейнер або образ відкату $service змінився" >&2; return 1; }
   echo "$(date -Is) Обновление $service"
   if env "GIS_${service^^}_TAG=$revision" "${compose[@]}" up -d --no-deps --wait --wait-timeout 120 "$service"; then
     echo "$(date -Is) Этап: $service — успешно за $((SECONDS - started)) с"
@@ -147,14 +160,14 @@ update_service() {
 
 if [[ "$api_change" == 1 ]] || [[ -z "$("${compose[@]}" ps -q api)" ]]; then
   started=$SECONDS; echo "$(date -Is) Этап: обновление API — начало"
-  update_service api "$rollback_api_tag"
+  update_service api "$rollback_api_tag" "$rollback_api_source" "$rollback_api_id"
   write_release_env "$revision" "$previous_web"
   ln -sfn "$release" "$root/current"
   echo "$(date -Is) Этап: обновление API — завершено за $((SECONDS - started)) с"
 fi
 if [[ "$web_change" == 1 ]] || [[ -z "$("${compose[@]}" ps -q web)" ]]; then
   started=$SECONDS; echo "$(date -Is) Этап: обновление web — начало"
-  update_service web "$rollback_web_tag"
+  update_service web "$rollback_web_tag" "$rollback_web_source" "$rollback_web_id"
   api_tag=$(sed -n 's/^GIS_API_TAG=//p' "$release/release.env" | head -n 1)
   write_release_env "$api_tag" "$revision"
   ln -sfn "$release" "$root/current"
