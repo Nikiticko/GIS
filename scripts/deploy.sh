@@ -82,9 +82,27 @@ if (( pending_count > 0 )) && [[ "$rollback_safe" != 1 ]]; then
   echo "Деплой остановлен: проверьте обратную совместимость и добавьте миграцию в deploy-policy.json только для аддитивного изменения." >&2
   exit 1
 fi
+rollback_image() {
+  local service=$1 container image id tag
+  container=$("${compose[@]}" ps -q "$service")
+  [[ -n "$container" ]] || { echo "Немає запущеного контейнера $service для безпечного відновлення" >&2; return 1; }
+  image=$(docker inspect --type container --format '{{.Image}}' "$container")
+  [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "Некоректний ID образу $service" >&2; return 1; }
+  id=$(docker image inspect --format '{{.Id}}' "$image") || {
+    echo "Образ контейнера $service ($image) відсутній локально. Оновлення зупинено до відновлення образу для відкату." >&2
+    return 1
+  }
+  [[ "$id" == "$image" ]] || { echo "ID образу $service не збігається" >&2; return 1; }
+  tag="rollback-${image#sha256:}"
+  docker image tag "$image" "$image_prefix/gis-$service:$tag"
+  [[ "$(docker image inspect --format '{{.Id}}' "$image_prefix/gis-$service:$tag")" == "$image" ]] || return 1
+  if [[ "$service" == api ]]; then rollback_api_tag=$tag; else rollback_web_tag=$tag; fi
+}
+stage "закріплення образів для відкату" rollback_image api
+stage "закріплення образів web для відкату" rollback_image web
 if [[ "$(readlink -f "$root/current" 2>/dev/null || true)" != "$release" || ! -f "$release/rollback.env" ]]; then
   printf 'GIS_PREVIOUS_API_TAG=%s\nGIS_PREVIOUS_WEB_TAG=%s\nGIS_ROLLBACK_SAFE=%s\n' \
-    "$previous_api" "$previous_web" "$rollback_safe" > "$release/rollback.env"
+    "$rollback_api_tag" "$rollback_web_tag" "$rollback_safe" > "$release/rollback.env"
   chmod 600 "$release/rollback.env"
 fi
 
@@ -104,21 +122,20 @@ fi
 
 update_service() {
   local service=$1 previous=$2 current_id desired_id started=$SECONDS
-  current_id=$("${compose[@]}" ps -q "$service" | xargs -r docker inspect --format '{{.Image}}' 2>/dev/null || true)
+  current_id=$(docker inspect --type container --format '{{.Image}}' "$("${compose[@]}" ps -q "$service")")
   desired_id=$(docker image inspect "$image_prefix/gis-$service:$revision" --format '{{.Id}}')
   if [[ -n "$current_id" && "$current_id" == "$desired_id" ]]; then
     echo "$(date -Is) Этап: $service — образ уже актуален, перезапуск пропущен ($((SECONDS - started)) с)"
     return 0
   fi
-  if [[ -n "$current_id" && "$previous" =~ ^[a-f0-9]{40}$ ]]; then
-    docker image tag "$current_id" "$image_prefix/gis-$service:$previous"
-  fi
+  [[ "$previous" =~ ^rollback-[a-f0-9]{64}$ ]] || { echo "Немає перевіреного образу відкату $service" >&2; return 1; }
+  [[ "$(docker image inspect --format '{{.Id}}' "$image_prefix/gis-$service:$previous")" == "$current_id" ]] || { echo "Образ відкату $service змінився" >&2; return 1; }
   echo "$(date -Is) Обновление $service"
   if env "GIS_${service^^}_TAG=$revision" "${compose[@]}" up -d --no-deps --wait --wait-timeout 120 "$service"; then
     echo "$(date -Is) Этап: $service — успешно за $((SECONDS - started)) с"
     return 0
   fi
-  if [[ "$previous" =~ ^[a-f0-9]{40}$ ]] && { [[ "$service" != api ]] || [[ "$rollback_safe" == 1 ]]; }; then
+  if [[ "$service" != api ]] || [[ "$rollback_safe" == 1 ]]; then
     echo "$(date -Is) Возврат $service к $previous"
     env "GIS_${service^^}_TAG=$previous" "${compose[@]}" up -d --no-deps --wait --wait-timeout 120 "$service" || { echo "Не удалось вернуть предыдущий образ $service" >&2; return 1; }
   else
@@ -130,14 +147,14 @@ update_service() {
 
 if [[ "$api_change" == 1 ]] || [[ -z "$("${compose[@]}" ps -q api)" ]]; then
   started=$SECONDS; echo "$(date -Is) Этап: обновление API — начало"
-  update_service api "$previous_api"
+  update_service api "$rollback_api_tag"
   write_release_env "$revision" "$previous_web"
   ln -sfn "$release" "$root/current"
   echo "$(date -Is) Этап: обновление API — завершено за $((SECONDS - started)) с"
 fi
 if [[ "$web_change" == 1 ]] || [[ -z "$("${compose[@]}" ps -q web)" ]]; then
   started=$SECONDS; echo "$(date -Is) Этап: обновление web — начало"
-  update_service web "$previous_web"
+  update_service web "$rollback_web_tag"
   api_tag=$(sed -n 's/^GIS_API_TAG=//p' "$release/release.env" | head -n 1)
   write_release_env "$api_tag" "$revision"
   ln -sfn "$release" "$root/current"

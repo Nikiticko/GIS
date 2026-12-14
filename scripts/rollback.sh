@@ -27,7 +27,8 @@ save_state() {
 
 rollback_service() {
   local name=$1 tag=$2
-  [[ "$tag" =~ ^[a-f0-9]{40}$ ]] || { echo "Для $name не задана предыдущая версия" >&2; return 1; }
+  [[ "$tag" =~ ^(rollback-[a-f0-9]{64}|[a-f0-9]{40})$ ]] || { echo "Для $name не задана предыдущая версия" >&2; return 1; }
+  docker image inspect "$image_prefix/gis-$name:$tag" >/dev/null || { echo "Образ відкату $name недоступний локально" >&2; return 1; }
   echo "$(date -Is) Откат $name к $tag"
   env "GIS_${name^^}_TAG=$tag" "${compose[@]}" up -d --no-deps --wait --wait-timeout 120 "$name"
   if [[ "$name" == api ]]; then current_api=$tag; else current_web=$tag; fi
@@ -38,6 +39,8 @@ case "$service" in
   api) rollback_service api "$api_tag" ;;
   web) rollback_service web "$web_tag" ;;
   both)
+    [[ "$api_tag" =~ ^(rollback-[a-f0-9]{64}|[a-f0-9]{40})$ && "$web_tag" =~ ^(rollback-[a-f0-9]{64}|[a-f0-9]{40})$ ]] || { echo "Немає перевірених версій для обох сервісів" >&2; exit 1; }
+    docker image inspect "$image_prefix/gis-api:$api_tag" "$image_prefix/gis-web:$web_tag" >/dev/null || { echo "Образи відкату недоступні локально" >&2; exit 1; }
     rollback_service api "$api_tag"
     rollback_service web "$web_tag"
     ;;
