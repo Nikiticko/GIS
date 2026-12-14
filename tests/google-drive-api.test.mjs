@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,19 +28,22 @@ test("Google Drive endpoints bind OAuth to the GIS user and reject unauthorized 
   await pool.query("insert into sessions (id, user_id) values ($1, $2), ($3, $4)", [sessionId(token1), user1.rows[0].id, sessionId(token2), user2.rows[0].id]);
   const [workType] = await pool.query("insert into work_types (name) values ('Монтаж') returning id").then((result) => result.rows);
   const [project] = await pool.query("insert into production_projects (name, manager_id, creator_id, work_type_id, address) values ('Тестовий об’єкт', $1, $1, $2, 'Київ') returning id", [user1.rows[0].id, workType.id]).then((result) => result.rows);
-  const child = spawn(process.execPath, ["--import", "./tests/google-drive-fetch-mock.mjs", "--import", "tsx", "server/index.ts"], {
+  const spawnApi = () => spawn(process.execPath, ["--import", "./tests/google-drive-fetch-mock.mjs", "--import", "tsx", "server/index.ts"], {
     cwd: process.cwd(), stdio: "ignore", env: { ...process.env, DATABASE_URL: databaseUrl, HOST: "127.0.0.1", PORT: String(port), LOG_FILE: join(attachmentsDir, "api.log"), ATTACHMENTS_DIR: attachmentsDir, GOOGLE_CLIENT_ID: "test-client", GOOGLE_CLIENT_SECRET: "test-secret", GOOGLE_REDIRECT_URI: `http://127.0.0.1:${port}/api/google/oauth/callback`, GOOGLE_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"), TELEGRAM_BOT_TOKEN: "", TELEGRAM_BOT_USERNAME: "", TELEGRAM_WEBHOOK_URL: "", TELEGRAM_WEBHOOK_SECRET: "" },
   });
+  let child = spawnApi();
   const origin = `http://127.0.0.1:${port}`;
   const call = (path, token, options = {}) => fetch(`${origin}${path}`, { ...options, headers: { Cookie: `gis_session=${token}`, ...(options.body ? { "Content-Type": "application/json" } : {}), ...options.headers } });
-  try {
-    let ready = false;
+  const waitReady = async () => {
     for (let attempt = 0; attempt < 100; attempt++) {
       if (child.exitCode !== null) throw new Error("API failed to start");
-      try { if ((await fetch(`${origin}/api/health`)).ok) { ready = true; break; } } catch { /* starting */ }
+      try { if ((await fetch(`${origin}/api/health`)).ok) return; } catch { /* starting */ }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    assert.equal(ready, true);
+    throw new Error("API did not become ready");
+  };
+  try {
+    await waitReady();
     const status = await call("/api/google/status", token1);
     assert.equal(status.status, 200);
     assert.deepEqual(await status.json(), { configured: true, connected: false, email: null, reconnectRequired: false });
@@ -61,6 +64,7 @@ test("Google Drive endpoints bind OAuth to the GIS user and reject unauthorized 
     assert.equal(badPath.status, 400);
     const files = await call("/api/google/files", token2);
     assert.equal(files.status, 401);
+    assert.equal((await call("/api/google/files/file-small/thumbnail", token2)).status, 401);
     const requestId = randomUUID();
     const importBody = { projectId: project.id, requestId, confidential: false, files: [{ id: "file", name: "file.txt" }] };
     const denied = await call("/api/google/imports", token2, { method: "POST", body: JSON.stringify(importBody) });
@@ -77,7 +81,17 @@ test("Google Drive endpoints bind OAuth to the GIS user and reject unauthorized 
     assert.equal((await otherStatus.json()).email, null);
     const listing = await call("/api/google/files?section=mine", token1);
     assert.equal(listing.status, 200);
-    assert.equal((await listing.json()).files.length, 3);
+    const listed = (await listing.json()).files;
+    assert.equal(listed.length, 3);
+    assert.equal(listed.find((file) => file.id === "file-small").hasThumbnail, true);
+    assert.equal("thumbnailLink" in listed[0], false);
+    const thumbnail = await call("/api/google/files/file-small/thumbnail", token1);
+    assert.equal(thumbnail.status, 200);
+    assert.equal(thumbnail.headers.get("content-type"), "image/jpeg");
+    assert.equal(await thumbnail.text(), "thumbnail");
+    assert.equal(thumbnail.headers.get("cache-control"), "no-store");
+    assert.equal((await call("/api/google/files/file-evil/thumbnail", token1)).status, 502);
+    assert.equal((await call("/api/google/files/file-doc/thumbnail", token1)).status, 404);
     const batch = { projectId: project.id, requestId, confidential: false, files: [{ id: "file-small", name: "plan.txt" }, { id: "file-large", name: "large.bin" }, { id: "file-doc", name: "Звіт" }] };
     const created = await call("/api/google/imports", token1, { method: "POST", body: JSON.stringify(batch) });
     assert.equal(created.status, 202);
@@ -89,11 +103,14 @@ test("Google Drive endpoints bind OAuth to the GIS user and reject unauthorized 
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     assert.equal(createdIds.every((id) => jobs.some((job) => job.id === id && job.status === "DONE")), true, JSON.stringify(jobs));
-    const saved = (await pool.query("select name, storage_key, size from attachments where project_id = $1 and deleted_at is null", [project.id])).rows;
+    const saved = (await pool.query("select id, name, storage_key, size from attachments where project_id = $1 and deleted_at is null", [project.id])).rows;
     assert.equal(saved.length, 3);
     assert.equal((await readFile(join(attachmentsDir, project.id, saved.find((item) => item.name === "plan.txt").storage_key.split("/")[2]))).toString(), "plan");
     assert.equal(saved.find((item) => item.name === "large.bin").size, "8388608");
     assert.equal(saved.find((item) => item.name === "Звіт.docx").size, "12");
+    const regularDownload = await call(`/api/projects/${project.id}/attachments/${saved.find((item) => item.name === "plan.txt").id}`, token1);
+    assert.equal(regularDownload.status, 200);
+    assert.equal(await regularDownload.text(), "plan");
     const repeated = await call("/api/google/imports", token1, { method: "POST", body: JSON.stringify(batch) });
     assert.equal(repeated.status, 202);
     assert.deepEqual((await repeated.json()).jobs.map((job) => job.id).sort(), createdIds);
@@ -108,6 +125,9 @@ test("Google Drive endpoints bind OAuth to the GIS user and reject unauthorized 
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     assert.equal((await pool.query("select count(*)::int as count from confidential_attachments where project_id = $1", [project.id])).rows[0].count, 1);
+    const privateAttachmentId = (await pool.query("select id from confidential_attachments where project_id = $1", [project.id])).rows[0].id;
+    assert.equal(await (await call(`/api/projects/${project.id}/confidential/attachments/${privateAttachmentId}`, token1)).text(), "plan");
+    assert.equal((await call(`/api/projects/${project.id}/confidential/attachments/${privateAttachmentId}`, token2)).status, 403);
     await pool.query("update production_projects set creator_id = $1 where id = $2", [user2.rows[0].id, project.id]);
     const hiddenPrivateJobs = await (await call(`/api/google/imports?projectId=${project.id}`, token1)).json();
     assert.equal(hiddenPrivateJobs.some((job) => job.confidential), false);
@@ -169,6 +189,43 @@ test("Google Drive endpoints bind OAuth to the GIS user and reject unauthorized 
     const switchState = new URL((await switchStart.json()).url).searchParams.get("state");
     assert.equal((await fetch(`${origin}/api/google/oauth/callback?state=${switchState}&code=switch`)).status, 200);
     assert.equal((await (await call("/api/google/status", token1)).json()).email, "two@example.com");
+    const interrupted = await call("/api/google/imports", token1, { method: "POST", body: JSON.stringify({ projectId: project.id, requestId: randomUUID(), confidential: false, files: [{ id: "file-slow", name: "slow.bin" }] }) });
+    const interruptedId = (await interrupted.json()).jobs[0].id;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const [job] = await pool.query("select status, bytes_loaded from google_drive_imports where id = $1", [interruptedId]).then((result) => result.rows);
+      if (job.status === "RUNNING" && Number(job.bytes_loaded) > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal((await pool.query("select status from google_drive_imports where id = $1", [interruptedId])).rows[0].status, "RUNNING");
+    child.kill("SIGKILL");
+    await new Promise((resolve) => child.once("exit", resolve));
+    assert.equal((await pool.query("select status from google_drive_imports where id = $1", [interruptedId])).rows[0].status, "RUNNING");
+    await writeFile(join(attachmentsDir, ".pending", `${interruptedId}.part`), "incomplete");
+    const [waiting] = await pool.query("insert into google_drive_imports (user_id, project_id, request_id, file_id, confidential, name) values ($1, $2, $3, 'file-small', false, 'queued.txt') returning id", [user1.rows[0].id, project.id, randomUUID()]).then((result) => result.rows);
+    child = spawnApi();
+    await waitReady();
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const [job] = await pool.query("select status from google_drive_imports where id = $1", [waiting.id]).then((result) => result.rows);
+      if (job.status === "DONE") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal((await pool.query("select status from google_drive_imports where id = $1", [waiting.id])).rows[0].status, "DONE");
+    const [stale] = await pool.query("select status, error from google_drive_imports where id = $1", [interruptedId]).then((result) => result.rows);
+    assert.equal(stale.status, "FAILED");
+    assert.match(stale.error, /перезапуском/);
+    await assert.rejects(readFile(join(attachmentsDir, ".pending", `${interruptedId}.part`)));
+    const beforeRetry = (await pool.query("select count(*)::int as count from attachments where project_id = $1 and name = 'slow.bin'", [project.id])).rows[0].count;
+    assert.equal(beforeRetry, 0);
+    assert.equal((await call(`/api/google/imports/${interruptedId}/retry`, token1, { method: "POST" })).status, 200);
+    assert.equal((await call(`/api/google/imports/${waiting.id}/retry`, token1, { method: "POST" })).status, 200);
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const [job] = await pool.query("select status from google_drive_imports where id = $1", [interruptedId]).then((result) => result.rows);
+      if (job.status === "DONE") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal((await pool.query("select status from google_drive_imports where id = $1", [interruptedId])).rows[0].status, "DONE");
+    assert.equal((await pool.query("select count(*)::int as count from attachments where project_id = $1 and name = 'slow.bin'", [project.id])).rows[0].count, 1);
+    assert.equal((await pool.query("select count(*)::int as count from attachments where project_id = $1 and name = 'plan.txt'", [project.id])).rows[0].count, 2);
     assert.equal((await call("/api/google/account", token1, { method: "DELETE" })).status, 200);
     assert.equal((await (await call("/api/google/status", token1)).json()).connected, false);
   } finally {

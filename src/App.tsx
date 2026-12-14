@@ -47,6 +47,7 @@ export default function App() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [pendingFiles, setPendingFiles] = useState<{ id: string; file: File }[]>([]);
   const [pendingDriveFiles, setPendingDriveFiles] = useState<GoogleDriveFile[]>([]);
+  const [importProjectId, setImportProjectId] = useState<string | null>(null);
   const driveRequestId = useRef(crypto.randomUUID());
   const [deletedAttachmentIds, setDeletedAttachmentIds] = useState<string[]>([]);
   const [renamedAttachments, setRenamedAttachments] = useState<Record<string, { name: string; expectedName: string }>>({});
@@ -89,7 +90,7 @@ export default function App() {
     setData((previous) => ({ ...previous, projects, schedule, ...(archive ? { archive } : {}) }));
     setConnectionError("");
   }, []);
-  const reset = useCallback(() => { sessionIdentity.current = null; setUser(null); setData(initialData); setDetail(null); setModal(null); setPendingDriveFiles([]); setBrowserLink(null); setConnectionError(""); }, []);
+  const reset = useCallback(() => { sessionIdentity.current = null; setUser(null); setData(initialData); setDetail(null); setModal(null); setPendingDriveFiles([]); setImportProjectId(null); setBrowserLink(null); setConnectionError(""); }, []);
   const loadNotifications = useCallback(async (readAll = false) => {
     const current = sessionIdentity.current;
     if (!current) return;
@@ -339,13 +340,15 @@ export default function App() {
   }
   async function startDriveImports(projectId: string, regular: GoogleDriveFile[], privateFiles: GoogleDriveFile[], requestId: string) {
     const failed: string[] = [];
+    let queued = false;
     for (const [items, confidential] of [[regular, false], [privateFiles, true]] as const) {
       for (let index = 0; index < items.length; index += 20) {
         const batch = items.slice(index, index + 20);
-        try { await api.googleImport(projectId, requestId, confidential, batch); }
+        try { await api.googleImport(projectId, requestId, confidential, batch); queued = true; }
         catch (error) { failed.push(`${batch.map((file) => file.name).join(", ")}: ${errorMessage(error)}`); }
       }
     }
+    if (queued) setImportProjectId(projectId);
     return failed;
   }
   async function saveProject(values: ProjectValues, files: File[], confidential?: ConfidentialDraft, driveFiles: GoogleDriveFile[] = [], formDriveRequestId?: string) {
@@ -457,6 +460,7 @@ export default function App() {
   return <div className="app-shell">
     {statusMessage && <div className="toast-message" role="status"><CheckCircle2 size={16} />{statusMessage}</div>}
     {uploadProgress !== null && <div className="upload-progress" role="status" aria-live="polite"><div><strong>Завантаження вкладень</strong><span>{uploadProgress}%</span></div><div className="upload-progress-track" role="progressbar" aria-label="Завантаження вкладень" aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadProgress}><span style={{ width: `${uploadProgress}%` }} /></div></div>}
+    {importProjectId && (modal !== "detail" || detail?.project.id !== importProjectId) && <GoogleImportProgress projectId={importProjectId} floating />}
     <header className="topbar"><div className="brand-lockup"><div className="brand-mark"><img src="/assets/gis-logo.png" alt="" /></div><div><strong>GIS Calendar</strong><span>ВИРОБНИЦТВО</span></div></div><div className="production-account"><span className="account-name">{user.name}</span>{Boolean(window.Telegram?.WebApp.initData) && <Button variant="outline" onClick={() => void prepareBrowserLink()} disabled={busy || browserLinkPending}><ExternalLink data-icon="inline-start" />Відкрити у браузері</Button>}{!user.telegramLinked && <Button className="telegram-connect-button" variant="outline" onClick={() => void connectTelegram()} disabled={busy} aria-label="Підключити Telegram"><Send data-icon="inline-start" /><span className="telegram-connect-label">Підключити Telegram</span></Button>}<Button variant="outline" onClick={() => void logout()} disabled={busy}><LogOut data-icon="inline-start" />Вийти</Button></div></header>
     <div className="production-layout"><nav className="production-nav" aria-label="Основна навігація">{nav.map(({ key, title, icon: Icon }) => <a key={key} href={paths[key]} className={`nav-link ${effectiveScreen === key ? "active" : ""}`} aria-current={effectiveScreen === key ? "page" : undefined} onClick={(event) => navigate(event, key)}><Icon size={17} />{title}</a>)}</nav>
       <main className="main-content"><div className="content-inner">

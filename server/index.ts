@@ -429,17 +429,55 @@ app.get("/api/google/files", async (request, reply) => {
     if (input.data.folderId) conditions.push(`'${input.data.folderId.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}' in parents`);
     else if (input.data.section === "shared") conditions.push("sharedWithMe = true");
     else conditions.push(input.data.search ? "'me' in owners" : "'root' in parents");
-    const params = new URLSearchParams({ q: conditions.join(" and "), fields: "nextPageToken,files(id,name,mimeType,size,thumbnailLink,iconLink,capabilities(canDownload))", pageSize: "50", orderBy: "folder,name", supportsAllDrives: "true", includeItemsFromAllDrives: "true" });
+    const params = new URLSearchParams({ q: conditions.join(" and "), fields: "nextPageToken,files(id,name,mimeType,size,thumbnailLink,capabilities(canDownload))", pageSize: "50", orderBy: "folder,name", supportsAllDrives: "true", includeItemsFromAllDrives: "true" });
     if (input.data.pageToken) params.set("pageToken", input.data.pageToken);
     const response = await googleDriveFetch(token, `files?${params}`);
-    const data = await response.json() as { nextPageToken?: string; files?: { id: string; name: string; mimeType: string; size?: string; thumbnailLink?: string; iconLink?: string; capabilities?: { canDownload?: boolean } }[] };
-    return { nextPageToken: data.nextPageToken ?? null, files: (data.files ?? []).map((file) => ({ id: file.id, name: file.name, mimeType: file.mimeType, size: file.size ? Number(file.size) : null, canDownload: file.capabilities?.canDownload !== false, supported: supportedGoogleFile(file.mimeType), thumbnailLink: file.thumbnailLink ?? null, iconLink: file.iconLink ?? null })) };
+    const data = await response.json() as { nextPageToken?: string; files?: { id: string; name: string; mimeType: string; size?: string; thumbnailLink?: string; capabilities?: { canDownload?: boolean } }[] };
+    return { nextPageToken: data.nextPageToken ?? null, files: (data.files ?? []).map((file) => ({ id: file.id, name: file.name, mimeType: file.mimeType, size: file.size ? Number(file.size) : null, canDownload: file.capabilities?.canDownload !== false, supported: supportedGoogleFile(file.mimeType), hasThumbnail: Boolean(file.thumbnailLink) })) };
   } catch (error) {
     if (error instanceof GoogleAccessError) {
       if (error.reconnect && sourceAccount) await db.update(googleDriveAccounts).set({ reconnectRequired: true }).where(and(eq(googleDriveAccounts.userId, actor.id), eq(googleDriveAccounts.refreshToken, sourceAccount.refreshToken)));
       return reply.code(error.reconnect ? 401 : 502).send({ error: error.message, reconnectRequired: error.reconnect });
     }
     throw error;
+  }
+});
+
+app.get("/api/google/files/:fileId/thumbnail", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  const parsed = z.object({ fileId: z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/) }).safeParse(request.params);
+  if (!parsed.success) return reply.code(400).send({ error: "Некоректний ідентифікатор файла." });
+  const [sourceAccount] = await db.select({ refreshToken: googleDriveAccounts.refreshToken }).from(googleDriveAccounts).where(eq(googleDriveAccounts.userId, actor.id));
+  try {
+    const token = await googleAccessToken(actor.id);
+    const metadata = await googleDriveFetch(token, `files/${encodeURIComponent(parsed.data.fileId)}?fields=thumbnailLink,trashed&supportsAllDrives=true`);
+    const file = await metadata.json() as { thumbnailLink?: string; trashed?: boolean };
+    if (file.trashed || !file.thumbnailLink) return reply.code(404).send({ error: "Мініатюру не знайдено." });
+    const url = new URL(file.thumbnailLink);
+    if (url.protocol !== "https:" || !(url.hostname === "drive.google.com" || url.hostname.endsWith(".googleusercontent.com"))) return reply.code(502).send({ error: "Некоректне посилання на мініатюру." });
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(15_000) });
+    const type = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+    if (!response.ok || !type || !["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"].includes(type) || !response.body) return reply.code(502).send({ error: "Мініатюра недоступна." });
+    const limit = 2 * 1024 * 1024;
+    if (Number(response.headers.get("content-length")) > limit) { await response.body.cancel(); return reply.code(502).send({ error: "Мініатюра завелика." }); }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) { await reader.cancel(); return reply.code(502).send({ error: "Мініатюра завелика." }); }
+      chunks.push(value);
+    }
+    return reply.type(type).send(Buffer.concat(chunks, size));
+  } catch (error) {
+    if (error instanceof GoogleAccessError) {
+      if (error.reconnect && sourceAccount) await db.update(googleDriveAccounts).set({ reconnectRequired: true }).where(and(eq(googleDriveAccounts.userId, actor.id), eq(googleDriveAccounts.refreshToken, sourceAccount.refreshToken)));
+      return reply.code(error.reconnect ? 401 : 502).send({ error: error.message });
+    }
+    return reply.code(502).send({ error: "Не вдалося отримати мініатюру." });
   }
 });
 

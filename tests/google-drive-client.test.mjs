@@ -12,7 +12,7 @@ test("Google Drive import sends only the file fields accepted by the API", async
   };
   try {
     await api.googleImport("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", false, [
-      { id: "drive-file", name: "Звіт.docx", mimeType: "application/vnd.google-apps.document", size: null, canDownload: true, supported: true },
+      { id: "drive-file", name: "Звіт.docx", mimeType: "application/vnd.google-apps.document", size: null, canDownload: true, supported: true, hasThumbnail: false },
     ]);
     assert.deepEqual(sent.files, [{ id: "drive-file", name: "Звіт.docx" }]);
   } finally {

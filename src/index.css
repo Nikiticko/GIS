@@ -1074,6 +1074,11 @@ body.google-drive-picker-open .project-card-modal { filter: blur(8px); }
 .google-picker-file strong { overflow-wrap: anywhere; }
 .google-picker-file small { color: #687b8e; overflow-wrap: anywhere; }
 .google-picker-empty { margin: 0; padding: 20px; color: #687b8e; text-align: center; }
+.google-import-errors { display: grid; gap: 8px; padding: 12px; border: 1px solid #e8a4a4; border-radius: 10px; color: #7f2525; background: #fff5f5; font-size: 13px; }
+.google-import-errors p { margin: 0; }
+.google-import-error { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.google-import-error span { min-width: 0; overflow-wrap: anywhere; }
+.google-import-errors-floating { position: fixed; z-index: 80; right: 20px; bottom: 20px; width: min(430px, calc(100vw - 40px)); max-height: 50vh; overflow-y: auto; box-shadow: 0 10px 32px #1d344226; }
 .google-import-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
 .google-import-row > span { min-width: 0; overflow-wrap: anywhere; }
 .google-import-row > div { display: flex; flex-wrap: wrap; gap: 6px; }

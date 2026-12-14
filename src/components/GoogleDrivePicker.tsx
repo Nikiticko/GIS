@@ -10,7 +10,7 @@ const isTelegram = () => Boolean(window.Telegram?.WebApp.initData);
 
 function DriveThumbnail({ file }: { file: GoogleDriveFile }) {
   const [failed, setFailed] = useState(false);
-  const source = file.thumbnailLink || file.iconLink;
+  const source = file.hasThumbnail ? api.googleThumbnailUrl(file.id) : null;
   return <span className="google-picker-thumbnail" aria-hidden="true">{source && !failed ? <img src={source} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} /> : file.mimeType === "application/vnd.google-apps.folder" ? <Folder size={22} /> : <File size={22} />}</span>;
 }
 

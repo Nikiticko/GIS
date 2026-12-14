@@ -20,7 +20,7 @@ export interface ProjectDetail extends ProjectRow {
   confidential?: ConfidentialInformation;
 }
 export interface Attachment { id: string; projectId: string; uploaderId: string; name: string; contentType: string; size: number; createdAt: string }
-export interface GoogleDriveFile { id: string; name: string; mimeType: string; size: number | null; canDownload: boolean; supported: boolean; thumbnailLink: string | null; iconLink: string | null }
+export interface GoogleDriveFile { id: string; name: string; mimeType: string; size: number | null; canDownload: boolean; supported: boolean; hasThumbnail: boolean }
 export interface GoogleDriveStatus { configured: boolean; connected: boolean; email: string | null; reconnectRequired: boolean }
 export interface GoogleImportJob { id: string; fileId: string; name: string; status: "PENDING" | "RUNNING" | "DONE" | "FAILED" | "CANCELED"; bytesLoaded: number; size: number | null; error: string | null; confidential: boolean }
 export interface ConfidentialInformation { cost: string | null; comment: string | null; updatedAt: string | null; attachments: Attachment[]; canEdit: boolean }
@@ -93,6 +93,7 @@ export const api = {
   googleConnect: (returnPath: string, telegram: boolean) => request<{ url: string }>("/google/oauth/start", json("POST", { returnPath, telegram })),
   googleDisconnect: () => request<{ ok: boolean }>("/google/account", { method: "DELETE" }),
   googleFiles: (section: "mine" | "shared", folderId?: string, search?: string, pageToken?: string) => request<{ files: GoogleDriveFile[]; nextPageToken: string | null }>(`/google/files?${new URLSearchParams({ section, ...(folderId ? { folderId } : {}), ...(search ? { search } : {}), ...(pageToken ? { pageToken } : {}) })}`),
+  googleThumbnailUrl: (fileId: string) => `/api/google/files/${encodeURIComponent(fileId)}/thumbnail`,
   googleImport: (projectId: string, requestId: string, confidential: boolean, files: Pick<GoogleDriveFile, "id" | "name">[]) => request<{ jobs: GoogleImportJob[] }>("/google/imports", json("POST", { projectId, requestId, confidential, files: files.map(({ id, name }) => ({ id, name })) })),
   googleImports: (projectId: string) => request<GoogleImportJob[]>(`/google/imports?projectId=${encodeURIComponent(projectId)}`),
   googleCancelImport: (id: string) => request<{ ok: boolean }>(`/google/imports/${id}/cancel`, { method: "POST" }),
