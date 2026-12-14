@@ -1059,17 +1059,21 @@ body {
 .google-account p { margin: 4px 0 0; color: #536a7e; font-size: 13px; overflow-wrap: anywhere; }
 .google-account-actions, .google-picker-tabs, .google-picker-search { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .google-picker { width: min(100%, 680px); }
+.google-picker-overlay { backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+body.google-drive-picker-open .project-card-modal { filter: blur(8px); }
 .google-picker-tabs button { flex: 1 1 180px; }
 .google-picker-search input { min-width: 0; flex: 1 1 180px; }
 .google-picker-list { max-height: min(42vh, 360px); overflow-y: auto; border: 1px solid #d7e5f2; border-radius: 8px; }
 .google-picker-file { width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 0; border-bottom: 1px solid #edf1f4; color: #173a58; background: #fff; text-align: left; cursor: pointer; }
 .google-picker-file:last-child { border-bottom: 0; }
 .google-picker-file:hover { background: #f1f7fc; }
+.google-picker-thumbnail { width: 52px; height: 52px; flex: 0 0 52px; display: grid; place-items: center; overflow: hidden; border-radius: 6px; background: #e9f1f8; color: #52718c; }
+.google-picker-thumbnail img { width: 100%; height: 100%; object-fit: cover; }
+.google-picker-file input { flex: 0 0 auto; }
 .google-picker-file span { min-width: 0; display: grid; gap: 3px; }
 .google-picker-file strong { overflow-wrap: anywhere; }
 .google-picker-file small { color: #687b8e; overflow-wrap: anywhere; }
 .google-picker-empty { margin: 0; padding: 20px; color: #687b8e; text-align: center; }
-.google-imports { display: grid; gap: 8px; padding: 12px; border: 1px solid #d7e5f2; border-radius: 10px; background: #fff; }
 .google-import-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
 .google-import-row > span { min-width: 0; overflow-wrap: anywhere; }
 .google-import-row > div { display: flex; flex-wrap: wrap; gap: 6px; }

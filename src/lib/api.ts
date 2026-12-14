@@ -20,7 +20,7 @@ export interface ProjectDetail extends ProjectRow {
   confidential?: ConfidentialInformation;
 }
 export interface Attachment { id: string; projectId: string; uploaderId: string; name: string; contentType: string; size: number; createdAt: string }
-export interface GoogleDriveFile { id: string; name: string; mimeType: string; size: number | null; canDownload: boolean; supported: boolean }
+export interface GoogleDriveFile { id: string; name: string; mimeType: string; size: number | null; canDownload: boolean; supported: boolean; thumbnailLink: string | null; iconLink: string | null }
 export interface GoogleDriveStatus { configured: boolean; connected: boolean; email: string | null; reconnectRequired: boolean }
 export interface GoogleImportJob { id: string; fileId: string; name: string; status: "PENDING" | "RUNNING" | "DONE" | "FAILED" | "CANCELED"; bytesLoaded: number; size: number | null; error: string | null; confidential: boolean }
 export interface ConfidentialInformation { cost: string | null; comment: string | null; updatedAt: string | null; attachments: Attachment[]; canEdit: boolean }

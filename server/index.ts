@@ -429,11 +429,11 @@ app.get("/api/google/files", async (request, reply) => {
     if (input.data.folderId) conditions.push(`'${input.data.folderId.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}' in parents`);
     else if (input.data.section === "shared") conditions.push("sharedWithMe = true");
     else conditions.push(input.data.search ? "'me' in owners" : "'root' in parents");
-    const params = new URLSearchParams({ q: conditions.join(" and "), fields: "nextPageToken,files(id,name,mimeType,size,capabilities(canDownload))", pageSize: "50", orderBy: "folder,name", supportsAllDrives: "true", includeItemsFromAllDrives: "true" });
+    const params = new URLSearchParams({ q: conditions.join(" and "), fields: "nextPageToken,files(id,name,mimeType,size,thumbnailLink,iconLink,capabilities(canDownload))", pageSize: "50", orderBy: "folder,name", supportsAllDrives: "true", includeItemsFromAllDrives: "true" });
     if (input.data.pageToken) params.set("pageToken", input.data.pageToken);
     const response = await googleDriveFetch(token, `files?${params}`);
-    const data = await response.json() as { nextPageToken?: string; files?: { id: string; name: string; mimeType: string; size?: string; capabilities?: { canDownload?: boolean } }[] };
-    return { nextPageToken: data.nextPageToken ?? null, files: (data.files ?? []).map((file) => ({ id: file.id, name: file.name, mimeType: file.mimeType, size: file.size ? Number(file.size) : null, canDownload: file.capabilities?.canDownload !== false, supported: supportedGoogleFile(file.mimeType) })) };
+    const data = await response.json() as { nextPageToken?: string; files?: { id: string; name: string; mimeType: string; size?: string; thumbnailLink?: string; iconLink?: string; capabilities?: { canDownload?: boolean } }[] };
+    return { nextPageToken: data.nextPageToken ?? null, files: (data.files ?? []).map((file) => ({ id: file.id, name: file.name, mimeType: file.mimeType, size: file.size ? Number(file.size) : null, canDownload: file.capabilities?.canDownload !== false, supported: supportedGoogleFile(file.mimeType), thumbnailLink: file.thumbnailLink ?? null, iconLink: file.iconLink ?? null })) };
   } catch (error) {
     if (error instanceof GoogleAccessError) {
       if (error.reconnect && sourceAccount) await db.update(googleDriveAccounts).set({ reconnectRequired: true }).where(and(eq(googleDriveAccounts.userId, actor.id), eq(googleDriveAccounts.refreshToken, sourceAccount.refreshToken)));

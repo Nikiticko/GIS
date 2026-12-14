@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowLeft, Folder, HardDrive, Search, Share2 } from "lucide-react";
+import { ArrowLeft, File, Folder, HardDrive, Search, Share2 } from "lucide-react";
 import { api, ApiError, type GoogleDriveFile, type GoogleDriveStatus } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -7,6 +7,12 @@ import { Input } from "@/components/ui/input";
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : "Не вдалося виконати дію.";
 const isTelegram = () => Boolean(window.Telegram?.WebApp.initData);
+
+function DriveThumbnail({ file }: { file: GoogleDriveFile }) {
+  const [failed, setFailed] = useState(false);
+  const source = file.thumbnailLink || file.iconLink;
+  return <span className="google-picker-thumbnail" aria-hidden="true">{source && !failed ? <img src={source} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} /> : file.mimeType === "application/vnd.google-apps.folder" ? <Folder size={22} /> : <File size={22} />}</span>;
+}
 
 export function GoogleDriveAccount({ onStatus }: { onStatus?: (status: GoogleDriveStatus) => void }) {
   const [status, setStatus] = useState<GoogleDriveStatus | null>(null);
@@ -118,6 +124,11 @@ export function GoogleDrivePicker({ open, onClose, onSelect }: { open: boolean; 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const requestSequence = useRef(0);
+  useEffect(() => {
+    if (!open) return;
+    document.body.classList.add("google-drive-picker-open");
+    return () => document.body.classList.remove("google-drive-picker-open");
+  }, [open]);
   const folderId = folders.at(-1)?.id;
   const connected = Boolean(status?.connected && !status.reconnectRequired);
   const load = useCallback(async (pageToken?: string) => {
@@ -140,7 +151,7 @@ export function GoogleDrivePicker({ open, onClose, onSelect }: { open: boolean; 
   function submitSearch(event: FormEvent) { event.preventDefault(); setSearch(searchInput.trim()); }
   function changeSection(next: "mine" | "shared") { setSection(next); setFolders([]); setSearch(""); setSearchInput(""); }
   const selectedFiles = Object.values(selected);
-  return <Dialog open={open} onOpenChange={(visible) => { if (!visible) onClose(); }}><DialogContent className="modal-content google-picker"><DialogHeader><DialogTitle>Google Drive</DialogTitle><DialogDescription>Оберіть файли для імпорту у вкладення об’єкта.</DialogDescription></DialogHeader>
+  return <Dialog open={open} onOpenChange={(visible) => { if (!visible) onClose(); }}><DialogContent className="modal-content google-picker" overlayClassName="google-picker-overlay"><DialogHeader><DialogTitle>Google Drive</DialogTitle><DialogDescription>Оберіть файли для імпорту у вкладення об’єкта.</DialogDescription></DialogHeader>
     <GoogleDriveAccount onStatus={setStatus} />
     {connected && <>
       <div className="google-picker-tabs"><Button type="button" variant={section === "mine" ? "default" : "outline"} onClick={() => changeSection("mine")}><HardDrive data-icon="inline-start" />Мій диск</Button><Button type="button" variant={section === "shared" ? "default" : "outline"} onClick={() => changeSection("shared")}><Share2 data-icon="inline-start" />Доступні мені</Button></div>
@@ -148,7 +159,7 @@ export function GoogleDrivePicker({ open, onClose, onSelect }: { open: boolean; 
       {folders.length > 0 && <Button type="button" variant="ghost" onClick={() => setFolders((current) => current.slice(0, -1))}><ArrowLeft data-icon="inline-start" />{folders.at(-1)?.name} · Назад</Button>}
       {search && <Button type="button" variant="ghost" onClick={() => { setSearch(""); setSearchInput(""); }}>Скинути пошук «{search}»</Button>}
       <div className="google-picker-list" role="list">
-        {files.map((file) => file.mimeType === "application/vnd.google-apps.folder" ? <button type="button" role="listitem" className="google-picker-file" key={file.id} onClick={() => { setFolders((current) => [...current, { id: file.id, name: file.name }]); setSearch(""); setSearchInput(""); }}><Folder size={20} /><span><strong>{file.name}</strong><small>Папка</small></span></button> : <label className="google-picker-file" key={file.id}><input type="checkbox" checked={Boolean(selected[file.id])} disabled={!file.canDownload || !file.supported} onChange={(event) => setSelected((current) => { const next = { ...current }; if (event.target.checked) next[file.id] = file; else delete next[file.id]; return next; })} /><span><strong>{file.name}</strong><small>{file.mimeType} · {file.size === null ? "Розмір невідомий" : `${(file.size / 1024 / 1024).toFixed(1)} МБ`}{!file.canDownload || !file.supported ? " · Імпорт недоступний" : ""}</small></span></label>)}
+        {files.map((file) => file.mimeType === "application/vnd.google-apps.folder" ? <button type="button" role="listitem" className="google-picker-file" key={file.id} onClick={() => { setFolders((current) => [...current, { id: file.id, name: file.name }]); setSearch(""); setSearchInput(""); }}><DriveThumbnail file={file} /><span><strong>{file.name}</strong><small>Папка</small></span></button> : <label className="google-picker-file" key={file.id}><input type="checkbox" checked={Boolean(selected[file.id])} disabled={!file.canDownload || !file.supported} onChange={(event) => setSelected((current) => { const next = { ...current }; if (event.target.checked) next[file.id] = file; else delete next[file.id]; return next; })} /><DriveThumbnail file={file} /><span><strong>{file.name}</strong><small>{file.mimeType} · {file.size === null ? "Розмір невідомий" : `${(file.size / 1024 / 1024).toFixed(1)} МБ`}{!file.canDownload || !file.supported ? " · Імпорт недоступний" : ""}</small></span></label>)}
         {!loading && !files.length && <p className="google-picker-empty">{error || "Файлів немає."}</p>}
         {loading && <p className="google-picker-empty">Завантаження…</p>}
       </div>
