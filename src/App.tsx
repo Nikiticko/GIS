@@ -54,6 +54,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [browserLinkPending, setBrowserLinkPending] = useState(false);
+  const [browserLink, setBrowserLink] = useState<{ url: string; expiresAt: number } | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState("");
   const [activeAttachmentId, setActiveAttachmentId] = useState<string | null>(null);
@@ -85,7 +86,7 @@ export default function App() {
     setData((previous) => ({ ...previous, projects, schedule, ...(archive ? { archive } : {}) }));
     setConnectionError("");
   }, []);
-  const reset = useCallback(() => { sessionIdentity.current = null; setUser(null); setData(initialData); setDetail(null); setModal(null); setConnectionError(""); }, []);
+  const reset = useCallback(() => { sessionIdentity.current = null; setUser(null); setData(initialData); setDetail(null); setModal(null); setBrowserLink(null); setConnectionError(""); }, []);
   const loadNotifications = useCallback(async (readAll = false) => {
     const current = sessionIdentity.current;
     if (!current) return;
@@ -387,22 +388,28 @@ export default function App() {
   }
   async function refreshDetail(id: string) { const [project, files] = await Promise.all([api.project(id), api.attachments(id)]); setDetail(project); setAttachments(files); }
   async function logout() { await perform(async () => { await api.logout(); reset(); }); }
-  async function openInBrowser() {
+  async function prepareBrowserLink() {
     if (browserLinkPending) return;
-    const tab = window.open("about:blank", "_blank");
-    if (!tab) { setConnectionError("Дозвольте відкриття нового вікна та повторіть спробу."); return; }
     setBrowserLinkPending(true);
     try {
       const { code } = await api.createBrowserLink();
-      const url = `${window.location.origin}/?browser_code=${encodeURIComponent(code)}`;
-      if (window.Telegram?.WebApp.openLink) {
-        window.Telegram.WebApp.openLink(url);
-        tab.close();
-      } else tab.location.replace(url);
+      setBrowserLink({ url: `${window.location.origin}/?browser_code=${encodeURIComponent(code)}`, expiresAt: Date.now() + 60_000 });
     } catch (error) {
-      tab.close();
       setConnectionError(errorMessage(error));
     } finally { setBrowserLinkPending(false); }
+  }
+  function openInBrowser() {
+    if (!browserLink) return;
+    if (Date.now() >= browserLink.expiresAt) {
+      setBrowserLink(null);
+      setConnectionError("Посилання прострочене. Створіть нове у Telegram.");
+      return;
+    }
+    try {
+      if (window.Telegram?.WebApp.openLink) window.Telegram.WebApp.openLink(browserLink.url);
+      else if (!window.open(browserLink.url, "_blank")) throw new Error("Дозвольте відкриття нового вікна та повторіть спробу.");
+      setBrowserLink(null);
+    } catch (error) { setConnectionError(errorMessage(error)); }
   }
   async function connectTelegram() { await perform(async () => { const { url } = await api.telegramLink(); window.sessionStorage.setItem("telegramLinkPending", "1"); window.location.assign(url); }); }
   function navigate(event: MouseEvent<HTMLAnchorElement>, target: Screen) {
@@ -431,7 +438,7 @@ export default function App() {
   return <div className="app-shell">
     {statusMessage && <div className="toast-message" role="status"><CheckCircle2 size={16} />{statusMessage}</div>}
     {uploadProgress !== null && <div className="upload-progress" role="status" aria-live="polite"><div><strong>Завантаження вкладень</strong><span>{uploadProgress}%</span></div><div className="upload-progress-track" role="progressbar" aria-label="Завантаження вкладень" aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadProgress}><span style={{ width: `${uploadProgress}%` }} /></div></div>}
-    <header className="topbar"><div className="brand-lockup"><div className="brand-mark"><img src="/assets/gis-logo.png" alt="" /></div><div><strong>GIS Calendar</strong><span>ВИРОБНИЦТВО</span></div></div><div className="production-account"><span className="account-name">{user.name}</span>{Boolean(window.Telegram?.WebApp.initData) && <Button variant="outline" onClick={() => void openInBrowser()} disabled={busy || browserLinkPending}><ExternalLink data-icon="inline-start" />Відкрити у браузері</Button>}{!user.telegramLinked && <Button className="telegram-connect-button" variant="outline" onClick={() => void connectTelegram()} disabled={busy} aria-label="Підключити Telegram"><Send data-icon="inline-start" /><span className="telegram-connect-label">Підключити Telegram</span></Button>}<Button variant="outline" onClick={() => void logout()} disabled={busy}><LogOut data-icon="inline-start" />Вийти</Button></div></header>
+    <header className="topbar"><div className="brand-lockup"><div className="brand-mark"><img src="/assets/gis-logo.png" alt="" /></div><div><strong>GIS Calendar</strong><span>ВИРОБНИЦТВО</span></div></div><div className="production-account"><span className="account-name">{user.name}</span>{Boolean(window.Telegram?.WebApp.initData) && <Button variant="outline" onClick={() => void prepareBrowserLink()} disabled={busy || browserLinkPending}><ExternalLink data-icon="inline-start" />Відкрити у браузері</Button>}{!user.telegramLinked && <Button className="telegram-connect-button" variant="outline" onClick={() => void connectTelegram()} disabled={busy} aria-label="Підключити Telegram"><Send data-icon="inline-start" /><span className="telegram-connect-label">Підключити Telegram</span></Button>}<Button variant="outline" onClick={() => void logout()} disabled={busy}><LogOut data-icon="inline-start" />Вийти</Button></div></header>
     <div className="production-layout"><nav className="production-nav" aria-label="Основна навігація">{nav.map(({ key, title, icon: Icon }) => <a key={key} href={paths[key]} className={`nav-link ${effectiveScreen === key ? "active" : ""}`} aria-current={effectiveScreen === key ? "page" : undefined} onClick={(event) => navigate(event, key)}><Icon size={17} />{title}</a>)}</nav>
       <main className="main-content"><div className="content-inner">
         {connectionError && <div className="connection-alert" role="alert">{connectionError} <button onClick={() => void loadSession()}>Повторити</button></div>}
@@ -460,6 +467,7 @@ export default function App() {
       </div></>}
     </DialogContent></Dialog>
     <Dialog open={confirming} onOpenChange={(open) => { if (!open) requestBack(); }}><DialogContent className="modal-content"><DialogHeader><DialogTitle>Підтвердити об’єкт?</DialogTitle><DialogDescription>Підтвердження об’єкта незворотне. Після підтвердження та планування призначені працівники отримуватимуть Telegram-сповіщення про зміни об’єкта. Скасувати підтвердження неможливо.</DialogDescription></DialogHeader><div className="modal-footer"><Button variant="outline" onClick={() => setConfirming(false)} disabled={busy}>Скасувати</Button><Button disabled={busy} onClick={() => void perform(async () => { if (!detail) return; await api.confirmProject(detail.project.id); setConfirming(false); await refreshDetail(detail.project.id); await refreshProjects(user); })}>Підтвердити</Button></div></DialogContent></Dialog>
+    <Dialog open={browserLink !== null} onOpenChange={(open) => { if (!open) setBrowserLink(null); }}><DialogContent className="modal-content"><DialogHeader><DialogTitle>Відкрити GIS у браузері?</DialogTitle><DialogDescription>Одноразове посилання дійсне протягом хвилини.</DialogDescription></DialogHeader><div className="modal-footer"><Button variant="outline" onClick={() => setBrowserLink(null)}>Скасувати</Button><Button onClick={openInBrowser}><ExternalLink data-icon="inline-start" />Відкрити</Button></div></DialogContent></Dialog>
   </div>;
 }
 
