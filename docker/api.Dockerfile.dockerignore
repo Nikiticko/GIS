@@ -8,3 +8,6 @@
 !server/migrations/**
 !server/load-env.mjs
 !server/pending-migrations.mjs
+!server/migration-history.mjs
+!tests
+!tests/migration-history.test.mjs
