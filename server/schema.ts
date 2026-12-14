@@ -81,6 +81,13 @@ export const telegramLinkTokens = pgTable("telegram_link_tokens", {
   usedAt: timestamp("used_at", { withTimezone: true }),
   createdAt: createdAt(),
 }, (t) => [index("telegram_link_tokens_user_idx").on(t.userId)]);
+export const browserAuthTokens = pgTable("browser_auth_tokens", {
+  tokenHash: text("token_hash").primaryKey(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true }),
+  createdAt: createdAt(),
+}, (t) => [index("browser_auth_tokens_user_idx").on(t.userId)]);
 export const telegramDeliveries = pgTable("telegram_deliveries", {
   notificationId: uuid("notification_id").primaryKey().references(() => notifications.id, { onDelete: "cascade" }),
   attempts: integer("attempts").notNull().default(0),

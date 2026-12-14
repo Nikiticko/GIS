@@ -99,6 +99,13 @@
       "when": 1796892215505,
       "tag": "0013_fresh_wind_dancer",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797236401000,
+      "tag": "0014_browser_auth_tokens",
+      "breakpoints": true
     }
   ]
 }

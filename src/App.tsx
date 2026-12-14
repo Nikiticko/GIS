@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
-import { Archive, Bell, CalendarDays, Car, CheckCircle2, ClipboardList, LogOut, Plus, Send, Settings, Shield, Users } from "lucide-react";
+import { Archive, Bell, CalendarDays, Car, CheckCircle2, ClipboardList, ExternalLink, LogOut, Plus, Send, Settings, Shield, Users } from "lucide-react";
 import { api, ApiError, type Attachment, type AuditEntry, type CurrentUser, type Employee, type Notification, type ProjectDetail, type ProjectRow, type ProjectValues, type ScheduleRow, type User, type Vehicle, type WorkType } from "@/lib/api";
 import { LoginView } from "@/components/LoginView";
 import { ProductionProjectForm, type ConfidentialDraft } from "@/components/ProductionProjectForm";
@@ -53,6 +53,7 @@ export default function App() {
   const [createDates, setCreateDates] = useState<{ desiredStart: string; desiredEnd: string }>();
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [browserLinkPending, setBrowserLinkPending] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState("");
   const [activeAttachmentId, setActiveAttachmentId] = useState<string | null>(null);
@@ -104,6 +105,16 @@ export default function App() {
   const loadSession = useCallback(async () => {
     try {
       await telegramSdkReady;
+      const browserCode = new URLSearchParams(window.location.search).get("browser_code");
+      if (browserCode) {
+        window.history.replaceState(null, "", window.location.pathname);
+        await api.redeemBrowserLink(browserCode);
+        window.history.replaceState(null, "", paths.schedule);
+      } else if (window.location.pathname === "/auth/browser") {
+        window.history.replaceState(null, "", paths.schedule);
+        setConnectionError("Посилання для входу відсутнє. Створіть нове у Telegram.");
+        return;
+      }
       let current: CurrentUser;
       const initData = window.Telegram?.WebApp.initData;
       if (initData) {
@@ -376,6 +387,23 @@ export default function App() {
   }
   async function refreshDetail(id: string) { const [project, files] = await Promise.all([api.project(id), api.attachments(id)]); setDetail(project); setAttachments(files); }
   async function logout() { await perform(async () => { await api.logout(); reset(); }); }
+  async function openInBrowser() {
+    if (browserLinkPending) return;
+    const tab = window.open("about:blank", "_blank");
+    if (!tab) { setConnectionError("Дозвольте відкриття нового вікна та повторіть спробу."); return; }
+    setBrowserLinkPending(true);
+    try {
+      const { code } = await api.createBrowserLink();
+      const url = `${window.location.origin}/?browser_code=${encodeURIComponent(code)}`;
+      if (window.Telegram?.WebApp.openLink) {
+        window.Telegram.WebApp.openLink(url);
+        tab.close();
+      } else tab.location.replace(url);
+    } catch (error) {
+      tab.close();
+      setConnectionError(errorMessage(error));
+    } finally { setBrowserLinkPending(false); }
+  }
   async function connectTelegram() { await perform(async () => { const { url } = await api.telegramLink(); window.sessionStorage.setItem("telegramLinkPending", "1"); window.location.assign(url); }); }
   function navigate(event: MouseEvent<HTMLAnchorElement>, target: Screen) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -403,7 +431,7 @@ export default function App() {
   return <div className="app-shell">
     {statusMessage && <div className="toast-message" role="status"><CheckCircle2 size={16} />{statusMessage}</div>}
     {uploadProgress !== null && <div className="upload-progress" role="status" aria-live="polite"><div><strong>Завантаження вкладень</strong><span>{uploadProgress}%</span></div><div className="upload-progress-track" role="progressbar" aria-label="Завантаження вкладень" aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadProgress}><span style={{ width: `${uploadProgress}%` }} /></div></div>}
-    <header className="topbar"><div className="brand-lockup"><div className="brand-mark"><img src="/assets/gis-logo.png" alt="" /></div><div><strong>GIS Calendar</strong><span>ВИРОБНИЦТВО</span></div></div><div className="production-account"><span className="account-name">{user.name}</span>{!user.telegramLinked && <Button className="telegram-connect-button" variant="outline" onClick={() => void connectTelegram()} disabled={busy} aria-label="Підключити Telegram"><Send data-icon="inline-start" /><span className="telegram-connect-label">Підключити Telegram</span></Button>}<Button variant="outline" onClick={() => void logout()} disabled={busy}><LogOut data-icon="inline-start" />Вийти</Button></div></header>
+    <header className="topbar"><div className="brand-lockup"><div className="brand-mark"><img src="/assets/gis-logo.png" alt="" /></div><div><strong>GIS Calendar</strong><span>ВИРОБНИЦТВО</span></div></div><div className="production-account"><span className="account-name">{user.name}</span>{Boolean(window.Telegram?.WebApp.initData) && <Button variant="outline" onClick={() => void openInBrowser()} disabled={busy || browserLinkPending}><ExternalLink data-icon="inline-start" />Відкрити у браузері</Button>}{!user.telegramLinked && <Button className="telegram-connect-button" variant="outline" onClick={() => void connectTelegram()} disabled={busy} aria-label="Підключити Telegram"><Send data-icon="inline-start" /><span className="telegram-connect-label">Підключити Telegram</span></Button>}<Button variant="outline" onClick={() => void logout()} disabled={busy}><LogOut data-icon="inline-start" />Вийти</Button></div></header>
     <div className="production-layout"><nav className="production-nav" aria-label="Основна навігація">{nav.map(({ key, title, icon: Icon }) => <a key={key} href={paths[key]} className={`nav-link ${effectiveScreen === key ? "active" : ""}`} aria-current={effectiveScreen === key ? "page" : undefined} onClick={(event) => navigate(event, key)}><Icon size={17} />{title}</a>)}</nav>
       <main className="main-content"><div className="content-inner">
         {connectionError && <div className="connection-alert" role="alert">{connectionError} <button onClick={() => void loadSession()}>Повторити</button></div>}

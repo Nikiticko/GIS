@@ -13,7 +13,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { z } from "zod";
 import { ZipArchive } from "archiver";
-import { assignments, attachments, audit, confidentialAttachments, notificationBatches, notifications, projectConfidential, projects, projectVehicles, sessions, storageDeletionJobs, telegramAttachmentDeliveries, telegramDeliveries, telegramLinks, telegramLinkTokens, users, vehicles, workTypes, type NotificationPayload } from "./schema.js";
+import { assignments, attachments, audit, browserAuthTokens, confidentialAttachments, notificationBatches, notifications, projectConfidential, projects, projectVehicles, sessions, storageDeletionJobs, telegramAttachmentDeliveries, telegramDeliveries, telegramLinks, telegramLinkTokens, users, vehicles, workTypes, type NotificationPayload } from "./schema.js";
 import { telegramDeliveryIsTerminal, telegramMessage } from "./telegram.js";
 import { confidentialAccess } from "./confidential-access.js";
 import { attachmentDerivativePaths, processAttachmentDerivatives, removeAttachmentDerivatives } from "./attachment-processing.js";
@@ -298,6 +298,31 @@ app.post("/api/auth/logout", async (request, reply) => {
   const token = request.cookies[sessionCookie];
   if (validSession(token)) await db.delete(sessions).where(eq(sessions.id, sessionId(token)));
   reply.clearCookie(sessionCookie, { path: "/" });
+  return { ok: true };
+});
+app.post("/api/auth/browser-link", async (request, reply) => {
+  const user = await currentUser(request.cookies[sessionCookie]);
+  if (!user) return reply.code(401).send({ error: "Сесію завершено." });
+  const token = randomBytes(32).toString("base64url");
+  await db.insert(browserAuthTokens).values({ tokenHash: createHash("sha256").update(token).digest("hex"), userId: user.id, expiresAt: new Date(Date.now() + 60_000) });
+  return { code: token };
+});
+app.post("/api/auth/browser-redeem", async (request, reply) => {
+  const parsed = z.object({ code: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict().safeParse(request.body);
+  if (!parsed.success) return reply.code(401).send({ error: "Посилання недійсне або вже використане. Створіть нове." });
+  const token = randomBytes(32).toString("hex");
+  const result = await db.transaction(async (tx) => {
+    const [claimed] = await tx.update(browserAuthTokens).set({ usedAt: new Date() }).where(and(eq(browserAuthTokens.tokenHash, createHash("sha256").update(parsed.data.code).digest("hex")), isNull(browserAuthTokens.usedAt), gt(browserAuthTokens.expiresAt, new Date()))).returning({ userId: browserAuthTokens.userId });
+    if (!claimed) return undefined;
+    const [user] = await tx.select({ id: users.id, name: users.name, role: users.role, active: users.active }).from(users).where(eq(users.id, claimed.userId)).for("update");
+    if (!user?.active) return { inactive: true as const };
+    await tx.insert(sessions).values({ id: sessionId(token), userId: user.id });
+    await tx.insert(audit).values({ actorId: user.id, entityType: "user", entityId: user.id, action: "BROWSER_LOGIN" });
+    return { user, inactive: false as const };
+  });
+  if (!result) return reply.code(401).send({ error: "Посилання прострочене, недійсне або вже використане. Створіть нове." });
+  if (result.inactive) return reply.code(403).send({ error: "Обліковий запис неактивний." });
+  reply.setCookie(sessionCookie, token, { httpOnly: true, secure, sameSite: "strict", path: "/", maxAge: sessionMaxAge });
   return { ok: true };
 });
 
@@ -1656,6 +1681,7 @@ const cleanupTimer = setInterval(() => {
   void pool.query("delete from login_attempts where started_at < now() - interval '1 day'").catch(() => app.log.error("Не вдалося очистити обмеження входу"));
   void pool.query("delete from sessions where created_at <= now() - interval '365 days'").catch(() => app.log.error("Не вдалося очистити прострочені сесії"));
   void pool.query("delete from telegram_link_tokens where expires_at < now() - interval '1 day' or used_at < now() - interval '1 day'").catch(() => app.log.error("Не вдалося очистити токени Telegram"));
+  void pool.query("delete from browser_auth_tokens where expires_at < now() - interval '1 day' or used_at < now() - interval '1 day'").catch(() => app.log.error("Не вдалося очистити одноразові посилання браузера"));
 }, 60_000);
 const attachmentProcessingTimer = setInterval(() => { void scheduleAttachmentProcessing(); }, 5 * 60_000);
 const telegramTimer = setInterval(() => { void deliverTelegramNotifications(); }, 5_000);
@@ -1696,6 +1722,7 @@ try {
   await pool.query("select telegram_user_id from telegram_links limit 0");
   await pool.query("select notification_id from telegram_attachment_deliveries limit 0");
   await pool.query("select storage_key from storage_deletion_jobs limit 0");
+  await pool.query("select token_hash from browser_auth_tokens limit 0");
   startupStage = "server";
   await app.listen({ host: process.env.HOST || "127.0.0.1", port: Number(process.env.PORT || 3000) });
   if (telegramToken && telegramWebhookUrl && telegramWebhookSecret) {
