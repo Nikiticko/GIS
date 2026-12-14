@@ -1,0 +1,11 @@
+**
+!package.json
+!node_modules
+!node_modules/**
+!dist-api
+!dist-api/**
+!server
+!server/migrations
+!server/migrations/**
+!server/load-env.mjs
+!server/pending-migrations.mjs

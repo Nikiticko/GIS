@@ -19,9 +19,7 @@ services:
         max-size: "10m"
         max-file: "3"
   api:
-    build:
-      context: .
-      target: api
+    image: ${GIS_IMAGE_PREFIX:?Set GIS_IMAGE_PREFIX}/gis-api:${GIS_API_TAG:?Set GIS_API_TAG}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -46,9 +44,7 @@ services:
       retries: 3
     logging: *logging
   web:
-    build:
-      context: .
-      target: web
+    image: ${GIS_IMAGE_PREFIX:?Set GIS_IMAGE_PREFIX}/gis-web:${GIS_WEB_TAG:?Set GIS_WEB_TAG}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]

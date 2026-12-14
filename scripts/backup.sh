@@ -2,7 +2,10 @@
 set -euo pipefail
 umask 077
 cd /opt/gis-calendar
-compose=(docker compose -p gis-calendar --env-file /opt/gis-calendar/.env -f "${GIS_COMPOSE_FILE:-/opt/gis-calendar/current/compose.yaml}")
+compose=(docker compose -p gis-calendar --env-file /opt/gis-calendar/.env)
+release_env=${GIS_RELEASE_ENV:-/opt/gis-calendar/current/release.env}
+if [ -f "$release_env" ]; then compose+=(--env-file "$release_env"); fi
+compose+=(-f "${GIS_COMPOSE_FILE:-/opt/gis-calendar/current/compose.yaml}")
 
 # GIS_BACKUP_REMOTE має вказувати на rclone crypt remote, а не на Google Drive напряму.
 : "${GIS_BACKUP_REMOTE:?Не задано зашифроване сховище GIS_BACKUP_REMOTE}"

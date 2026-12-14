@@ -13,8 +13,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check:
+  check-and-publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,24 +28,38 @@ jobs:
       - run: npm run build
       - run: npm run api:build
       - run: node --test tests/*.test.mjs
-      - name: Перевірити збірку контейнерів
-        run: docker compose build
-        env:
-          DOMAIN: example.invalid
-          POSTGRES_PASSWORD: example
-          DATABASE_URL: postgresql://gis:example@db:5432/gis
-          TELEGRAM_BOT_TOKEN: test-token
-          TELEGRAM_BOT_USERNAME: test_bot
-          TELEGRAM_WEBHOOK_URL: https://example.invalid/api/telegram/webhook
-          TELEGRAM_WEBHOOK_SECRET: test-secret
+      - name: Підготувати залежності API для образу
+        run: npm prune --omit=dev
+      - name: Налаштувати Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Налаштувати шлях образів
+        run: |
+          owner=${GITHUB_REPOSITORY%%/*}
+          echo "IMAGE_PREFIX=ghcr.io/${owner,,}" >> "$GITHUB_ENV"
+      - name: Увійти до GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Зібрати й опублікувати образи після перевірок
+        uses: docker/bake-action@v6
+        with:
+          files: docker-bake.hcl
+          push: ${{ github.event_name == 'push' }}
 
   deploy:
     if: github.event_name == 'push'
-    needs: check
+    needs: check-and-publish
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     environment: production
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Налаштувати SSH
         shell: bash
         env:
@@ -63,11 +80,37 @@ jobs:
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           printf 'Host gis-vps\n  HostName %s\n  User %s\n  Port %s\n  IdentityFile ~/.ssh/id_ed25519\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n' "$SSH_HOST" "$SSH_USER" "$SSH_PORT" > ~/.ssh/config
           chmod 600 ~/.ssh/config ~/.ssh/known_hosts
-      - name: Передати та запустити версію
+      - name: Визначити потребу в резервній копії даних
+        id: changes
+        shell: bash
         run: |
           set -euo pipefail
-          git archive --format=tar "$GITHUB_SHA" > /tmp/gis-calendar-release.tar
-          scp /tmp/gis-calendar-release.tar "gis-vps:/tmp/gis-calendar-${GITHUB_SHA}.tar"
-          scp scripts/deploy.sh "gis-vps:/tmp/gis-calendar-deploy-${GITHUB_SHA}.sh"
-          ssh -n gis-vps "bash /tmp/gis-calendar-deploy-${GITHUB_SHA}.sh ${GITHUB_SHA}" | tee /tmp/gis-calendar-deploy.log
+          previous=$(ssh -n gis-vps 'if test -L /opt/gis-calendar/current; then basename "$(readlink -f /opt/gis-calendar/current)"; else printf none; fi')
+          legacy=$(ssh -n gis-vps 'if test -f /opt/gis-calendar/current/release.env; then printf 0; else printf 1; fi')
+          data_change=1 api_change=1 web_change=1
+          if [[ "$previous" =~ ^[a-f0-9]{40}$ ]]; then
+            git cat-file -e "${previous}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$previous"
+            changed=$(git diff --name-only "$previous" "$GITHUB_SHA")
+            if ! grep -Eq '^(server/|docker/api\.Dockerfile$|package(-lock)?\.json$)' <<< "$changed"; then api_change=0; fi
+            if ! grep -Eq '^(src/|public/|index\.html$|vite\.config\.|tsconfig.*\.json$|Caddyfile$|docker/web\.Dockerfile$|package(-lock)?\.json$)' <<< "$changed"; then web_change=0; fi
+            if ! grep -Eq '^(server/|docker/api\.Dockerfile$|package(-lock)?\.json$|supabase/schema\.sql$|compose\.yaml$|scripts/backup\.sh$|deploy/gis-backup\.)' <<< "$changed"; then data_change=0; fi
+            if [[ "$legacy" == 1 ]]; then api_change=1; web_change=1; fi
+          fi
+          echo "data_change=$data_change" >> "$GITHUB_OUTPUT"
+          echo "api_change=$api_change" >> "$GITHUB_OUTPUT"
+          echo "web_change=$web_change" >> "$GITHUB_OUTPUT"
+          echo "Попередня версія: $previous; API: $api_change; web: $web_change; резервна копія: $data_change"
+      - name: Передати конфігурацію випуску
+        run: |
+          set -euo pipefail
+          remote_dir="/tmp/gis-calendar-${GITHUB_SHA}"
+          ssh -n gis-vps "mkdir -m 700 -p '$remote_dir'"
+          scp compose.yaml scripts/backup.sh scripts/deploy.sh scripts/rollback.sh "gis-vps:${remote_dir}/"
+      - name: Завантажити образи й оновити змінені сервіси
+        run: |
+          set -euo pipefail
+          owner=${GITHUB_REPOSITORY%%/*}
+          image_prefix="ghcr.io/${owner,,}"
+          remote_dir="/tmp/gis-calendar-${GITHUB_SHA}"
+          ssh -n gis-vps "bash '$remote_dir/deploy.sh' '$GITHUB_SHA' '$image_prefix' '${{ steps.changes.outputs.data_change }}' '${{ steps.changes.outputs.api_change }}' '${{ steps.changes.outputs.web_change }}'" | tee /tmp/gis-calendar-deploy.log
           grep -Fx "GIS_DEPLOY_SUCCESS ${GITHUB_SHA}" /tmp/gis-calendar-deploy.log
