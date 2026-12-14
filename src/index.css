@@ -1065,8 +1065,11 @@ body {
   .schedule-filter-confirmed, .schedule-filter-footer { grid-column: 1; }
   .schedule-filter-footer { align-items: stretch; flex-direction: column; }
   .production-month { min-width: 0; }
+  .production-month-week { min-height: 80px; }
   .production-month-day { margin-left: 3px; }
   .production-month-event { padding: 3px 4px; font-size: 10px; }
+  .production-month-event-extra { display: none; }
+  .production-month-event > span > strong, .production-month-event-manager { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
 /* Keep the 2026 theme authoritative over legacy component rules. */
