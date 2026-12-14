@@ -83,7 +83,7 @@ if (( pending_count > 0 )) && [[ "$rollback_safe" != 1 ]]; then
   exit 1
 fi
 rollback_image() {
-  local service=$1 container image id tag recovery_ref source_label image_label
+  local service=$1 container image id tag recovery_ref record_container record_image record_id
   container=$("${compose[@]}" ps -q "$service")
   [[ -n "$container" ]] || { echo "Немає запущеного контейнера $service для безпечного відновлення" >&2; return 1; }
   container=$(docker inspect --type container --format '{{.Id}}' "$container")
@@ -92,18 +92,19 @@ rollback_image() {
   if id=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
     [[ "$id" == "$image" ]] || { echo "ID образу $service не збігається" >&2; return 1; }
   else
-    recovery_ref="$image_prefix/gis-$service:recovered-${image#sha256:}"
-    id=$(docker image inspect --format '{{.Id}}' "$recovery_ref" 2>/dev/null) || {
-      echo "Образ $service ($image) відсутній. Потрібен перевірений локальний знімок працюючого контейнера." >&2
+    recovery_ref="$image_prefix/gis-$service:legacy-e46d0014763a7f1a589583ef76b0dc990b40b72d"
+    [[ -f "$root/legacy-rollback/$service.record" ]] || { echo "Немає перевіреного запису відновлення $service" >&2; return 1; }
+    read -r record_container record_image record_id < "$root/legacy-rollback/$service.record"
+    [[ "$record_container" == "$container" && "$record_image" == "$image" && "$record_id" =~ ^sha256:[a-f0-9]{64}$ ]] || {
+      echo "Запис відновлення $service не відповідає працюючому контейнеру" >&2
       return 1
     }
-    source_label=$(docker image inspect --format '{{index .Config.Labels "gis.rollback.source_container"}}' "$recovery_ref")
-    image_label=$(docker image inspect --format '{{index .Config.Labels "gis.rollback.source_image"}}' "$recovery_ref")
-    [[ "$source_label" == "$container" && "$image_label" == "$image" ]] || {
-      echo "Знімок $service не відповідає поточному контейнеру та його образу" >&2
+    id=$(docker image inspect --format '{{.Id}}' "$recovery_ref" 2>/dev/null) || return 1
+    [[ "$id" == "$record_id" ]] || {
+      echo "Відновлений образ $service змінився після перевірки" >&2
       return 1
     }
-    echo "$(date -Is) Використано локальний знімок контейнера $service для відкату" >&2
+    echo "$(date -Is) Використано перевірений образ $service, відбудований з вихідного коду попереднього випуску" >&2
   fi
   [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
   tag="rollback-${id#sha256:}"
@@ -120,12 +121,9 @@ if [[ "$(readlink -f "$root/current" 2>/dev/null || true)" != "$release" || ! -f
 fi
 
 if [[ "$data_exists" == 1 ]] && { (( pending_count > 0 )) || [[ "$data_change" == 1 ]]; }; then
-  backup_compose="$root/current/compose.yaml"
-  backup_env="$root/current/release.env"
-  if [[ ! -f "$backup_compose" ]]; then backup_compose="$release/compose.yaml"; backup_env="$release/release.env"; fi
-  stage "резервная копия перед изменениями данных" env \
-    GIS_COMPOSE_FILE="$backup_compose" \
-    GIS_RELEASE_ENV="$backup_env" \
+  stage "резервная копия перед изменениями данных" env GIS_API_TAG="$revision" GIS_WEB_TAG="$revision" \
+    GIS_COMPOSE_FILE="$release/compose.yaml" \
+    GIS_RELEASE_ENV="$release/release.env" \
     GIS_BACKUP_REMOTE="${GIS_BACKUP_REMOTE:-gis-encrypted:backups}" \
     GIS_OPERATION_LOCK_HELD=1 bash "$source_dir/backup.sh"
 fi
