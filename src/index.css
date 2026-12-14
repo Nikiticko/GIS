@@ -1069,6 +1069,7 @@ body {
   .production-month-day { margin-left: 3px; }
   .production-month-event { padding: 3px 4px; font-size: 10px; }
   .production-month-event-extra { display: none; }
+  .production-month-event-manager-label { display: none; }
   .production-month-event > span > strong, .production-month-event-manager { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
