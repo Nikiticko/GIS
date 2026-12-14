@@ -28,8 +28,6 @@ jobs:
       - run: npm run build
       - run: npm run api:build
       - run: node --test tests/*.test.mjs
-      - name: Підготувати залежності API для образу
-        run: npm prune --omit=dev
       - name: Налаштувати Buildx
         uses: docker/setup-buildx-action@v3
       - name: Налаштувати шлях образів
@@ -46,6 +44,7 @@ jobs:
       - name: Зібрати й опублікувати образи після перевірок
         uses: docker/bake-action@v6
         with:
+          source: .
           files: docker-bake.hcl
           push: ${{ github.event_name == 'push' }}
 
