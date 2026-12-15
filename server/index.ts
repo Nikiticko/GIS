@@ -16,7 +16,7 @@ import { ZipArchive } from "archiver";
 import { assignments, attachments, audit, browserAuthTokens, confidentialAttachments, googleDriveAccounts, googleDriveImports, googleOAuthStates, notificationBatches, notifications, projectConfidential, projects, projectVehicles, sessions, storageDeletionJobs, telegramAttachmentDeliveries, telegramDeliveries, telegramLinks, telegramLinkTokens, users, vehicles, workTypes, type NotificationPayload } from "./schema.js";
 import { telegramDeliveryIsTerminal, telegramMessage } from "./telegram.js";
 import { confidentialAccess } from "./confidential-access.js";
-import { attachmentDerivativePaths, isOfficeDocument, isSpreadsheet, processAttachmentDerivatives, removeAttachmentDerivatives } from "./attachment-processing.js";
+import { attachmentDerivativePaths, isOfficeDocument, isSpreadsheet, isVideoAttachment, processAttachmentDerivatives, removeAttachmentDerivatives } from "./attachment-processing.js";
 import { decryptGoogleSecret, encryptGoogleSecret, exchangeGoogleCode, googleAuthorizationUrl, googleConfig, googleDriveFetch, GoogleAccessError, googleExport, refreshGoogleToken, revokeGoogleToken, supportedGoogleFile } from "./google-drive.js";
 
 const logFile = resolve(process.env.LOG_FILE || "logs/gis-api.log");
@@ -158,13 +158,13 @@ const telegramWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
 const uploadingProjects = new Map<string, number>();
 let activeUploads = 0;
 let reservedUploadBytes = 0;
-type DerivativeItem = { id: string; storageKey: string; contentType: string };
+type DerivativeItem = { id: string; storageKey: string; contentType: string; name: string };
 let attachmentProcessingTask: Promise<void> | undefined;
 async function derivativesMissing(item: DerivativeItem) {
   const paths = attachmentDerivativePaths(attachmentDir, item.id);
   const present = async (path: string) => stat(path).then(() => true, () => false);
   if (item.contentType.startsWith("image/")) return !await present(paths.thumbnail) || !await present(paths.imagePreview);
-  if (item.contentType.startsWith("video/")) return !await present(paths.thumbnail) || !await present(paths.videoPreview);
+  if (isVideoAttachment(item.contentType, item.name)) return !await present(paths.thumbnail) || !await present(paths.videoPreview);
   if (item.contentType.toLowerCase() === "application/pdf") return !await present(paths.thumbnail);
   if (isOfficeDocument(item.contentType)) return !await present(paths.thumbnail) || !await present(paths.documentPreview) || (isSpreadsheet(item.contentType) && !await present(paths.spreadsheetPreview));
   return false;
@@ -172,22 +172,22 @@ async function derivativesMissing(item: DerivativeItem) {
 async function processStoredAttachment(item: DerivativeItem) {
   if (!await derivativesMissing(item)) return;
   if (item.storageKey.startsWith("local/")) {
-    await processAttachmentDerivatives(attachmentDir, { id: item.id, contentType: item.contentType, sourcePath: localAttachmentPath(item.storageKey) });
+    await processAttachmentDerivatives(attachmentDir, { id: item.id, contentType: item.contentType, name: item.name, sourcePath: localAttachmentPath(item.storageKey) });
     return;
   }
   await mkdir(pendingDir, { recursive: true, mode: 0o700 });
   const sourcePath = resolve(pendingDir, `${item.id}.${randomUUID()}.source`);
   try {
     await pipeline(await storedAttachmentStream(item.storageKey), createWriteStream(sourcePath, { flags: "wx", mode: 0o600 }));
-    await processAttachmentDerivatives(attachmentDir, { id: item.id, contentType: item.contentType, sourcePath });
+    await processAttachmentDerivatives(attachmentDir, { id: item.id, contentType: item.contentType, name: item.name, sourcePath });
   } finally { await rm(sourcePath, { force: true }); }
 }
 function scheduleAttachmentProcessing() {
   if (attachmentProcessingTask) return attachmentProcessingTask;
   attachmentProcessingTask = (async () => {
     const [regular, confidential] = await Promise.all([
-      db.select({ id: attachments.id, storageKey: attachments.storageKey, contentType: attachments.contentType }).from(attachments).where(isNull(attachments.deletedAt)),
-      db.select({ id: confidentialAttachments.id, storageKey: confidentialAttachments.storageKey, contentType: confidentialAttachments.contentType }).from(confidentialAttachments).where(isNull(confidentialAttachments.deletedAt)),
+      db.select({ id: attachments.id, storageKey: attachments.storageKey, contentType: attachments.contentType, name: attachments.name }).from(attachments).where(isNull(attachments.deletedAt)),
+      db.select({ id: confidentialAttachments.id, storageKey: confidentialAttachments.storageKey, contentType: confidentialAttachments.contentType, name: confidentialAttachments.name }).from(confidentialAttachments).where(isNull(confidentialAttachments.deletedAt)),
     ]);
     for (const item of [...regular, ...confidential]) {
       try { await processStoredAttachment(item); }
@@ -1314,7 +1314,7 @@ app.post("/api/projects/:id/attachments", async (request, reply) => {
       if (!project || project.archivedAt || !(actor.role === "ADMIN" || actor.role === "PRODUCTION_HEAD" || (actor.role === "MANAGER" && project.managerId === actor.id))) throw new AttachmentAccessChanged();
       const [usage] = await tx.select({ total: sql<string>`coalesce(sum(${attachments.size}), 0)` }).from(attachments).where(and(eq(attachments.projectId, params.data.id), isNull(attachments.deletedAt)));
       if (Number(usage.total) + size > attachmentLimit) throw new AttachmentLimitExceeded();
-      const [item] = await tx.insert(attachments).values({ projectId: params.data.id, uploaderId: actor.id, name: uploadedFile.filename, storageKey: key, contentType: uploadedFile.mimetype, size }).returning();
+      const [item] = await tx.insert(attachments).values({ projectId: params.data.id, uploaderId: actor.id, name: uploadedFile.filename, storageKey: key, contentType: /\.mov$/i.test(uploadedFile.filename) && (!uploadedFile.mimetype || uploadedFile.mimetype === "application/octet-stream") ? "video/quicktime" : uploadedFile.mimetype, size }).returning();
       await tx.insert(audit).values({ actorId: actor.id, entityType: "attachment", entityId: item.id, action: "CREATE" });
       await rename(pendingPath, path);
       if (project.confirmedAt && project.plannedStart) {
@@ -1334,7 +1334,7 @@ app.post("/api/projects/:id/attachments", async (request, reply) => {
     } catch {
       try {
         if (!file) throw new Error("Файл не отримано");
-        await db.insert(attachments).values({ projectId: params.data.id, uploaderId: actor.id, name: file.filename, storageKey: key, contentType: file.mimetype, size, deletedAt: new Date() });
+        await db.insert(attachments).values({ projectId: params.data.id, uploaderId: actor.id, name: file.filename, storageKey: key, contentType: /\.mov$/i.test(file.filename) && (!file.mimetype || file.mimetype === "application/octet-stream") ? "video/quicktime" : file.mimetype, size, deletedAt: new Date() });
         void scheduleCleanup();
       } catch {
         request.log.error("Не вдалося зберегти завдання очищення незавершеного вкладення");
@@ -1389,7 +1389,7 @@ app.get("/api/projects/:id/attachments/:attachmentId/thumbnail", async (request,
   if (!await attachmentAccess(params.data.id, actor, false)) return reply.code(403).send({ error: "Недостатньо прав." });
   const [item] = await db.select().from(attachments).where(and(eq(attachments.id, params.data.attachmentId), eq(attachments.projectId, params.data.id), isNull(attachments.deletedAt)));
   if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
-  if (!item.contentType.startsWith("image/") && !item.contentType.startsWith("video/") && item.contentType.toLowerCase() !== "application/pdf" && !isOfficeDocument(item.contentType)) return reply.code(404).send({ error: "Попередній перегляд недоступний." });
+  if (!item.contentType.startsWith("image/") && !isVideoAttachment(item.contentType, item.name) && item.contentType.toLowerCase() !== "application/pdf" && !isOfficeDocument(item.contentType)) return reply.code(404).send({ error: "Попередній перегляд недоступний." });
   return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).thumbnail, "image/webp", `"thumbnail-${item.id}"`);
 });
 app.get("/api/projects/:id/attachments/:attachmentId/preview", async (request, reply) => {
@@ -1401,7 +1401,7 @@ app.get("/api/projects/:id/attachments/:attachmentId/preview", async (request, r
   const [item] = await db.select().from(attachments).where(and(eq(attachments.id, params.data.attachmentId), eq(attachments.projectId, params.data.id), isNull(attachments.deletedAt)));
   if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
   if (item.contentType.startsWith("image/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).imagePreview, "image/webp", `"image-preview-${item.id}"`);
-  if (item.contentType.startsWith("video/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).videoPreview, "video/mp4", `"video-preview-${item.id}"`);
+  if (isVideoAttachment(item.contentType, item.name)) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).videoPreview, "video/mp4", `"video-preview-${item.id}"`);
   if (isOfficeDocument(item.contentType)) {
     const spreadsheet = isSpreadsheet(item.contentType);
     if (spreadsheet) reply.header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'");
@@ -1563,7 +1563,7 @@ app.post("/api/projects/:id/confidential/attachments", async (request, reply) =>
       await tx.insert(projectConfidential).values({ projectId: params.data.id }).onConflictDoNothing();
       const [currentUsage] = await tx.select({ total: sql<string>`coalesce(sum(${confidentialAttachments.size}), 0)` }).from(confidentialAttachments).where(and(eq(confidentialAttachments.projectId, params.data.id), isNull(confidentialAttachments.deletedAt)));
       if (Number(currentUsage.total) + size > attachmentLimit) throw new AttachmentLimitExceeded();
-      const [created] = await tx.insert(confidentialAttachments).values({ projectId: params.data.id, uploaderId: actor.id, name: file.filename, storageKey: key, contentType: file.mimetype, size }).returning();
+      const [created] = await tx.insert(confidentialAttachments).values({ projectId: params.data.id, uploaderId: actor.id, name: file.filename, storageKey: key, contentType: /\.mov$/i.test(file.filename) && (!file.mimetype || file.mimetype === "application/octet-stream") ? "video/quicktime" : file.mimetype, size }).returning();
       await rename(pendingPath, path);
       await tx.insert(audit).values({ actorId: actor.id, entityType: "confidential_attachment", entityId: created.id, action: "CREATE" });
       return created;
@@ -1761,7 +1761,7 @@ app.get("/api/projects/:id/confidential/attachments/:attachmentId/thumbnail", as
   const permission = await db.transaction((tx) => confidentialProjectAccess(tx, params.data.id, actor.id));
   if (!permission.canView) return reply.code(403).send({ error: "Недостатньо прав." });
   const [item] = await db.select().from(confidentialAttachments).where(and(eq(confidentialAttachments.id, params.data.attachmentId), eq(confidentialAttachments.projectId, params.data.id), isNull(confidentialAttachments.deletedAt)));
-  if (!item || (!item.contentType.startsWith("image/") && !item.contentType.startsWith("video/") && item.contentType.toLowerCase() !== "application/pdf" && !isOfficeDocument(item.contentType))) return reply.code(404).send({ error: "Попередній перегляд недоступний." });
+  if (!item || (!item.contentType.startsWith("image/") && !isVideoAttachment(item.contentType, item.name) && item.contentType.toLowerCase() !== "application/pdf" && !isOfficeDocument(item.contentType))) return reply.code(404).send({ error: "Попередній перегляд недоступний." });
   return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).thumbnail, "image/webp", `"confidential-thumbnail-${item.id}"`);
 });
 
@@ -1775,7 +1775,7 @@ app.get("/api/projects/:id/confidential/attachments/:attachmentId/preview", asyn
   const [item] = await db.select().from(confidentialAttachments).where(and(eq(confidentialAttachments.id, params.data.attachmentId), eq(confidentialAttachments.projectId, params.data.id), isNull(confidentialAttachments.deletedAt)));
   if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
   if (item.contentType.startsWith("image/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).imagePreview, "image/webp", `"confidential-image-preview-${item.id}"`);
-  if (item.contentType.startsWith("video/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).videoPreview, "video/mp4", `"confidential-video-preview-${item.id}"`);
+  if (isVideoAttachment(item.contentType, item.name)) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).videoPreview, "video/mp4", `"confidential-video-preview-${item.id}"`);
   if (isOfficeDocument(item.contentType)) {
     const spreadsheet = isSpreadsheet(item.contentType);
     if (spreadsheet) reply.header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'");

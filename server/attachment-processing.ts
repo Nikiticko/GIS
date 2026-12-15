@@ -4,7 +4,9 @@ import { basename, dirname, extname, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 
-export type ProcessableAttachment = { id: string; contentType: string; sourcePath: string };
+export type ProcessableAttachment = { id: string; contentType: string; sourcePath: string; name?: string };
+
+export const isVideoAttachment = (type: string, name?: string) => type.toLowerCase().startsWith("video/") || (Boolean(name && /\.mov$/i.test(name)) && (!type || type === "application/octet-stream"));
 
 export const isOfficeDocument = (type: string) => /^(application\/(msword|vnd\.ms-excel|vnd\.openxmlformats-officedocument\.(wordprocessingml|spreadsheetml)\.|vnd\.ms-word\.document\.macroenabled|vnd\.ms-excel\.sheet\.macroenabled))/.test(type.toLowerCase());
 
@@ -111,33 +113,32 @@ async function videoCodecs(path: string) {
 
 async function processVideo(root: string, item: ProcessableAttachment) {
   const { thumbnail, videoPreview } = attachmentDerivativePaths(root, item.id);
-  await mkdir(dirname(videoPreview), { recursive: true, mode: 0o700 });
-  if (!await exists(videoPreview)) {
-    const pending = `${videoPreview}.${randomUUID()}.mp4`;
-    try {
-      const codecs = await videoCodecs(item.sourcePath);
-      const compatible = codecs.video === "h264" && (!codecs.audio || codecs.audio === "aac");
-      const args = compatible
-        ? ["-y", "-i", item.sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", pending]
-        : ["-y", "-i", item.sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", pending];
-      await command("ffmpeg", args);
-      await rename(pending, videoPreview);
-    } finally { await rm(pending, { force: true }); }
-  }
   if (!await exists(thumbnail)) {
     const frame = resolve(dirname(thumbnail), `${item.id}.${randomUUID()}.jpg`);
     try {
       await mkdir(dirname(thumbnail), { recursive: true, mode: 0o700 });
-      await command("ffmpeg", ["-y", "-ss", "0.1", "-i", videoPreview, "-frames:v", "1", "-vf", "scale=min(960\\,iw):-2", frame]);
+      await command("ffmpeg", ["-y", "-i", item.sourcePath, "-frames:v", "1", "-vf", "scale=min(960\\,iw):-2", frame]);
       await atomicSharp(frame, thumbnail, 480, 360, 72);
     } finally { await rm(frame, { force: true }); }
   }
+  if (await exists(videoPreview)) return;
+  await mkdir(dirname(videoPreview), { recursive: true, mode: 0o700 });
+  const pending = `${videoPreview}.${randomUUID()}.mp4`;
+  try {
+    const codecs = await videoCodecs(item.sourcePath);
+    const compatible = codecs.video === "h264" && (!codecs.audio || codecs.audio === "aac");
+    const args = compatible
+      ? ["-y", "-i", item.sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", pending]
+      : ["-y", "-i", item.sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", pending];
+    await command("ffmpeg", args);
+    await rename(pending, videoPreview);
+  } finally { await rm(pending, { force: true }); }
 }
 
 export async function processAttachmentDerivatives(root: string, item: ProcessableAttachment) {
   const type = item.contentType.toLowerCase();
   if (type.startsWith("image/")) await processImage(root, item);
-  else if (type.startsWith("video/")) await processVideo(root, item);
+  else if (isVideoAttachment(type, item.name)) await processVideo(root, item);
   else if (type === "application/pdf") await processPdf(root, item);
   else if (isOfficeDocument(type)) await processOffice(root, item);
 }

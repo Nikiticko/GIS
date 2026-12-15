@@ -13,6 +13,8 @@ type PreviewItem = { id: string; name: string; contentType: string; url: string;
 const isOfficeDocument = (type: string) => /^(application\/(msword|vnd\.ms-excel|vnd\.openxmlformats-officedocument\.(wordprocessingml|spreadsheetml)\.|vnd\.ms-word\.document\.macroenabled|vnd\.ms-excel\.sheet\.macroenabled))/.test(type.toLowerCase());
 const isSpreadsheet = (type: string) => /^(application\/(vnd\.ms-excel|vnd\.openxmlformats-officedocument\.spreadsheetml\.))/.test(type.toLowerCase());
 
+const isVideo = (type: string, name: string) => type.startsWith("video/") || (/\.mov$/i.test(name) && (!type || type === "application/octet-stream"));
+
 function fileIcon(contentType: string) {
   if (contentType.startsWith("image/")) return FileImage;
   if (contentType === "application/pdf" || contentType.startsWith("text/")) return FileText;
@@ -141,7 +143,7 @@ function AttachmentTile({ attachment, url, editable, renameable, busy, onPreview
   };
   return <article className="attachment-item">
     <a className="attachment-preview" href={url} aria-label={`Відкрити ${attachment.name}`} title="Відкрити файл" onClick={(event) => { event.preventDefault(); onPreview(); }}>
-      <div className="attachment-media">{attachment.contentType.startsWith("image/") || attachment.contentType.startsWith("video/") || attachment.contentType === "application/pdf" || isOfficeDocument(attachment.contentType) ? <ServerThumbnail url={`${url}/thumbnail`} fallback={<Icon />} /> : <Icon />}</div>
+      <div className="attachment-media">{attachment.contentType.startsWith("image/") || isVideo(attachment.contentType, attachment.name) || attachment.contentType === "application/pdf" || isOfficeDocument(attachment.contentType) ? <ServerThumbnail url={`${url}/thumbnail`} fallback={<Icon />} /> : <Icon />}</div>
     </a>
     {!editing && (renameable ? <button className="attachment-name" type="button" disabled={busy} title="Перейменувати" onClick={() => setEditing(true)}>{name}</button> : <strong className="attachment-name" title={attachment.name}>{attachment.name}</strong>)}
     {!editing && <div className="attachment-actions" ref={menu}><Button type="button" variant="secondary" size="icon-xs" disabled={busy} aria-label={`Дії з файлом ${attachment.name}`} aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}><Ellipsis /></Button>{menuOpen && <div className="attachment-menu"><button type="button" onClick={() => { setMenuOpen(false); downloadFile(`${url}?download=1`, attachment.name); }}><Download />Завантажити</button>{renameable && <button type="button" onClick={() => { setMenuOpen(false); setEditing(true); }}><Pencil />Перейменувати</button>}{editable && <button type="button" className="delete" onClick={() => { setMenuOpen(false); if (window.confirm(`Видалити файл «${attachment.name}»?`)) void onDelete(attachment); }}><Trash2 />Видалити</button>}</div>}</div>}
@@ -151,7 +153,7 @@ function AttachmentTile({ attachment, url, editable, renameable, busy, onPreview
 
 function AttachmentContent({ item }: { item: PreviewItem }) {
   if (item.contentType.startsWith("image/")) return item.saved ? <ProgressiveImage url={item.url} thumbnailUrl={item.thumbnailUrl} name={item.name} /> : <img src={item.url} alt={item.name} />;
-  if (item.contentType.startsWith("video/")) return <OptimizedVideo url={item.url} saved={item.saved} />;
+  if (isVideo(item.contentType, item.name)) return <OptimizedVideo url={item.url} saved={item.saved} />;
   if (item.contentType.startsWith("audio/")) return <audio src={item.url} controls autoPlay />;
   if (item.contentType === "application/pdf") return <PdfViewer url={item.url} />;
   if (isSpreadsheet(item.contentType) && item.saved) return <iframe title={item.name} src={`${item.url}/preview`} sandbox="" />;
