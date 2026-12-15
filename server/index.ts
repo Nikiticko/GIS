@@ -962,7 +962,7 @@ app.post("/api/projects/:id/confirm", async (request, reply) => {
     const [project] = await tx.select().from(projects).where(eq(projects.id, params.data.id)).for("update");
     if (!project || project.archivedAt) return reply.code(404).send({ error: "Об’єкт не знайдено." });
     const [projectWorkType] = await tx.select({ name: workTypes.name }).from(workTypes).where(eq(workTypes.id, project.workTypeId));
-    if (projectWorkType && isInjectWorkType(projectWorkType.name)) return reply.code(400).send({ error: "Об’єкти INJECT не потребують підтвердження." });
+    if (projectWorkType && isInjectWorkType(projectWorkType.name)) return reply.code(400).send({ error: "Об’єкти типу Інʼєктування INJECT не потребують підтвердження." });
     if (actor.role === "MANAGER" && project.managerId !== actor.id) return reply.code(403).send({ error: "Недостатньо прав." });
     if (project.confirmedAt) return { ok: true, confirmedAt: project.confirmedAt };
     const confirmedAt = new Date();
@@ -987,7 +987,7 @@ app.delete("/api/projects/:id/planning", async (request, reply) => {
     const [project] = await tx.select().from(projects).where(eq(projects.id, params.data.id)).for("update");
     if (!project || project.archivedAt) return reply.code(404).send({ error: "Об’єкт не знайдено." });
     const [projectWorkType] = await tx.select({ name: workTypes.name }).from(workTypes).where(eq(workTypes.id, project.workTypeId));
-    if (projectWorkType && isInjectWorkType(projectWorkType.name)) return reply.code(400).send({ error: "Об’єкти INJECT не потребують виробничого планування." });
+    if (projectWorkType && isInjectWorkType(projectWorkType.name)) return reply.code(400).send({ error: "Об’єкти типу Інʼєктування INJECT не потребують виробничого планування." });
     if (!project.plannedStart) return { ok: true };
     const oldAssignments = await tx.select().from(assignments).where(eq(assignments.projectId, project.id));
     const described = await describeChanges(tx, [{ field: "plannedStart", before: project.plannedStart, after: null }, { field: "plannedEnd", before: project.plannedEnd, after: null }, { field: "employees", before: oldAssignments.map((item) => item.userId).sort().join(","), after: null }]);
@@ -1038,7 +1038,7 @@ app.put("/api/projects/:id/planning", async (request, reply) => {
     const [project] = await tx.select().from(projects).where(eq(projects.id, params.data.id)).for("update");
     if (!project || project.archivedAt) return reply.code(404).send({ error: "Об’єкт не знайдено." });
     const [projectWorkType] = await tx.select({ name: workTypes.name }).from(workTypes).where(eq(workTypes.id, project.workTypeId));
-    if (projectWorkType && isInjectWorkType(projectWorkType.name)) return reply.code(400).send({ error: "Об’єкти INJECT не потребують виробничого планування." });
+    if (projectWorkType && isInjectWorkType(projectWorkType.name)) return reply.code(400).send({ error: "Об’єкти типу Інʼєктування INJECT не потребують виробничого планування." });
     if (plan.expectedUpdatedAt && new Date(plan.expectedUpdatedAt).getTime() !== project.updatedAt.getTime()) return reply.code(409).send({ error: "Об’єкт змінився. Оновіть дані перед збереженням." });
     const oldAssignments = await tx.select().from(assignments).where(eq(assignments.projectId, project.id));
     const oldVehicles = await tx.select().from(projectVehicles).where(eq(projectVehicles.projectId, project.id));
