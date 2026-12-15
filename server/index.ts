@@ -821,8 +821,8 @@ const projectFields = z.object({
 }).strict();
 const validProject = (value: { address?: string | null; desiredStart?: string | null; desiredEnd?: string | null }) => Boolean(value.address) && ((!value.desiredStart && !value.desiredEnd) || Boolean(value.desiredStart && value.desiredEnd && value.desiredStart <= value.desiredEnd));
 const projectInput = projectFields.refine((value) => validProject(value) && Boolean(value.desiredStart && value.desiredEnd && value.volume));
-const isInjectWorkType = (name: string) => name.trim().toUpperCase() === "INJECT";
-const nonInjectWorkType = sql`upper(trim(${workTypes.name})) <> 'INJECT'`;
+const isInjectWorkType = (name: string) => ["INJECT", "ІНʼЄКТУВАННЯ INJECT"].includes(name.trim().toUpperCase());
+const nonInjectWorkType = sql`upper(trim(${workTypes.name})) <> 'INJECT' and trim(${workTypes.name}) <> 'Інʼєктування INJECT'`;
 const statusSql = sql<string>`case when ${projects.plannedStart} is null then 'NEW' when ${projects.plannedStart} > current_date then 'PLANNED' when ${projects.plannedEnd} >= current_date then 'IN_PROGRESS' else 'COMPLETED' end`;
 
 app.post("/api/projects", async (request, reply) => {

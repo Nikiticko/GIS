@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { addDays, localDate } from "@/lib/project-utils";
 import type { ScheduleRow, Status } from "@/lib/api";
 import { formatDate } from "@/lib/date";
-import { displayWorkTypeName } from "@/lib/workType";
+import { displayWorkTypeName, isInjectWorkType } from "@/lib/workType";
 
 const statusLabels: Record<Status, string> = { NEW: "Новий", PLANNED: "Запланований", IN_PROGRESS: "У роботі", COMPLETED: "Завершений" };
 const allStatuses = Object.keys(statusLabels) as Status[];
@@ -113,7 +113,7 @@ export function ProductionMonthCalendar({ rows, employeeId, onOpen, onSelectDate
           const canOpen = !employeeId || event.row.employeeIds.includes(employeeId);
           const className = `production-month-event status-${event.row.status.toLowerCase().replace("_", "-")} ${event.start < days[0] ? "continues-before" : ""} ${event.end > days[6] ? "continues-after" : ""}`;
           const style = { gridColumn: `${event.first + 1} / ${event.last + 2}`, gridRow: event.lane + 2 };
-          const inject = event.row.workTypeName.trim().toUpperCase() === "INJECT";
+          const inject = isInjectWorkType(event.row.workTypeName);
           const title = `${event.row.project.name}${inject ? "" : ` · ${event.row.project.confirmedAt ? "100%" : "Попередньо"}`} · ${statusLabels[event.row.status]} · ${formatDate(event.start)} — ${formatDate(event.end)}`;
           const content = <span><strong>{event.row.project.name}{!inject && <span className="production-month-event-extra"> · {event.row.project.confirmedAt ? "100%" : "Попередньо"}</span>}</strong><span className="production-month-event-manager"><span className="production-month-event-manager-label">Менеджер: </span>{event.row.managerName}</span><span className="production-month-event-extra">Тип робіт: {displayWorkTypeName(event.row.workTypeName)}</span><span className="production-month-event-extra">Обсяг: {event.row.project.volume || "Не вказано"}</span>{event.row.status !== "NEW" && !inject && <><span className="production-month-event-extra">Бригада: {event.row.team.join(", ") || "Не призначена"}</span><span className="production-month-event-extra">Автомобілі: {event.row.vehicles.join(", ") || "Не призначені"}</span></>}</span>;
           return canOpen

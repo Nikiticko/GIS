@@ -15,7 +15,7 @@ import { ProjectAttachments } from "@/components/ProjectAttachments";
 import { ProjectConfidential, type ConfidentialChanges } from "@/components/ProjectConfidential";
 import { GoogleImportProgress } from "@/components/GoogleImportProgress";
 import { formatDate, formatDateTime } from "@/lib/date";
-import { displayWorkTypeName } from "@/lib/workType";
+import { displayWorkTypeName, isInjectWorkType } from "@/lib/workType";
 import { telegramSdkReady } from "@/telegram-bootstrap";
 import { installTelegramEdgeBack, isTelegramMobileWebApp } from "@/lib/telegram-navigation";
 
@@ -458,7 +458,7 @@ export default function App() {
   const effectiveScreen = nav.some((item) => item.key === screen) ? screen : null;
   const currentRows = effectiveScreen === "archive" ? data.archive : data.projects;
   const canEdit = Boolean(detail && !detail.project.archivedAt && (admin || head || (manager && detail.project.managerId === user.id)));
-  const detailIsInject = detail?.workTypeName.trim().toUpperCase() === "INJECT";
+  const detailIsInject = isInjectWorkType(detail?.workTypeName);
   return <div className="app-shell">
     {statusMessage && <div className="toast-message" role="status"><CheckCircle2 size={16} />{statusMessage}</div>}
     {uploadProgress !== null && <div className="upload-progress" role="status" aria-live="polite"><div><strong>Завантаження вкладень</strong><span>{uploadProgress}%</span></div><div className="upload-progress-track" role="progressbar" aria-label="Завантаження вкладень" aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadProgress}><span style={{ width: `${uploadProgress}%` }} /></div></div>}
