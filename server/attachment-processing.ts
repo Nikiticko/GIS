@@ -8,7 +8,7 @@ export type ProcessableAttachment = { id: string; contentType: string; sourcePat
 
 export const isVideoAttachment = (type: string, name?: string) => type.toLowerCase().startsWith("video/") || (Boolean(name && /\.mov$/i.test(name)) && (!type || type === "application/octet-stream"));
 
-export const isOfficeDocument = (type: string) => /^(application\/(msword|vnd\.ms-excel|vnd\.openxmlformats-officedocument\.(wordprocessingml|spreadsheetml)\.|vnd\.ms-word\.document\.macroenabled|vnd\.ms-excel\.sheet\.macroenabled))/.test(type.toLowerCase());
+export const isOfficeDocument = (type: string) => /^(application\/(msword|vnd\.ms-excel|vnd\.openxmlformats-officedocument\.(wordprocessingml|spreadsheetml|presentationml)\.|vnd\.ms-word\.document\.macroenabled|vnd\.ms-excel\.sheet\.macroenabled))/.test(type.toLowerCase());
 
 const exists = async (path: string) => stat(path).then(() => true, () => false);
 const command = (name: string, args: string[]) => new Promise<void>((resolveCommand, reject) => {
@@ -74,7 +74,7 @@ async function processOffice(root: string, item: ProcessableAttachment) {
     const workDir = resolve(dirname(paths.documentPreview), `${item.id}.${randomUUID()}`);
     await mkdir(workDir, { mode: 0o700 });
     try {
-      const extension = item.contentType.includes("spreadsheetml") ? ".xlsx" : item.contentType.includes("ms-excel") ? ".xls" : item.contentType.includes("wordprocessingml") ? ".docx" : ".doc";
+      const extension = item.contentType.includes("presentationml") ? ".pptx" : item.contentType.includes("spreadsheetml") ? ".xlsx" : item.contentType.includes("ms-excel") ? ".xls" : item.contentType.includes("wordprocessingml") ? ".docx" : ".doc";
       const source = resolve(workDir, `source${extension}`);
       await copyFile(item.sourcePath, source);
       await command("soffice", [`-env:UserInstallation=file://${workDir}/profile`, "--headless", "--convert-to", "pdf", "--outdir", workDir, source]);

@@ -10,7 +10,7 @@ import { canUseNativeDownload, downloadFile } from "@/lib/download";
 import { GoogleDrivePicker } from "@/components/GoogleDrivePicker";
 
 type PreviewItem = { id: string; name: string; contentType: string; url: string; thumbnailUrl: string; saved: boolean };
-const isOfficeDocument = (type: string) => /^(application\/(msword|vnd\.ms-excel|vnd\.openxmlformats-officedocument\.(wordprocessingml|spreadsheetml)\.|vnd\.ms-word\.document\.macroenabled|vnd\.ms-excel\.sheet\.macroenabled))/.test(type.toLowerCase());
+const isOfficeDocument = (type: string) => /^(application\/(msword|vnd\.ms-excel|vnd\.openxmlformats-officedocument\.(wordprocessingml|spreadsheetml|presentationml)\.|vnd\.ms-word\.document\.macroenabled|vnd\.ms-excel\.sheet\.macroenabled))/.test(type.toLowerCase());
 const isSpreadsheet = (type: string) => /^(application\/(vnd\.ms-excel|vnd\.openxmlformats-officedocument\.spreadsheetml\.))/.test(type.toLowerCase());
 
 const isVideo = (type: string, name: string) => type.startsWith("video/") || (/\.mov$/i.test(name) && (!type || type === "application/octet-stream"));
