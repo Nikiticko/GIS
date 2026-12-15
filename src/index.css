@@ -723,6 +723,11 @@ button.attachment-name:focus-visible { outline: 2px solid #ff7a00; outline-offse
 .production-modal legend { font-weight: 600; margin-bottom: 7px; }
 .production-modal a { color: #255a89; text-decoration: underline; overflow-wrap: anywhere; }
 @media (min-width: 761px) {
+  .project-create-modal { width: min(1080px, calc(100vw - 48px)); max-width: 1080px; }
+  .project-create-modal .project-form-create { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px 18px; }
+  .project-create-modal .project-form-create > :is(.planning-dates, .confidential-section, .modal-footer, .form-error) { grid-column: 1 / -1; }
+  .project-create-modal .project-form-create > .field:has(#project-info),
+  .project-create-modal .project-form-create > .field:has(#project-files) { grid-column: 1 / -1; }
   .project-card-modal { width: min(1080px, calc(100vw - 48px)); max-width: 1080px; }
   .project-card-modal .project-form-existing { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px 18px; }
   .project-card-modal .project-form-existing > .planning-dates,
