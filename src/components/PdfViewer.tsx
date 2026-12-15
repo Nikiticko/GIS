@@ -14,15 +14,22 @@ export function PdfViewer({ url }: { url: string }) {
 
   useEffect(() => {
     let active = true;
-    void import("pdfjs-dist").then((pdfjs) => {
-      pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
-      return pdfjs.getDocument({ url, withCredentials: true }).promise;
-    }).then((pdf) => {
-      if (!active) { void pdf.destroy(); return; }
-      documentRef.current = pdf;
-      setPages(pdf.numPages);
-    }).catch(() => { if (active) setError("Не вдалося відкрити PDF."); });
-    return () => { active = false; renderRef.current?.cancel(); if (documentRef.current) void documentRef.current.destroy(); documentRef.current = null; };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async (attempt = 0) => {
+      try {
+        const pdfjs = await import("pdfjs-dist");
+        pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
+        const pdf = await pdfjs.getDocument({ url, withCredentials: true }).promise;
+        if (!active) { void pdf.destroy(); return; }
+        documentRef.current = pdf;
+        setPages(pdf.numPages);
+      } catch {
+        if (active && attempt < 5 && url.endsWith("/preview")) timer = setTimeout(() => void load(attempt + 1), 2_000);
+        else if (active) setError("Не вдалося відкрити PDF.");
+      }
+    };
+    void load();
+    return () => { active = false; if (timer) clearTimeout(timer); renderRef.current?.cancel(); if (documentRef.current) void documentRef.current.destroy(); documentRef.current = null; };
   }, [url]);
 
   useEffect(() => {

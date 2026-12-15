@@ -16,7 +16,7 @@ import { ZipArchive } from "archiver";
 import { assignments, attachments, audit, browserAuthTokens, confidentialAttachments, googleDriveAccounts, googleDriveImports, googleOAuthStates, notificationBatches, notifications, projectConfidential, projects, projectVehicles, sessions, storageDeletionJobs, telegramAttachmentDeliveries, telegramDeliveries, telegramLinks, telegramLinkTokens, users, vehicles, workTypes, type NotificationPayload } from "./schema.js";
 import { telegramDeliveryIsTerminal, telegramMessage } from "./telegram.js";
 import { confidentialAccess } from "./confidential-access.js";
-import { attachmentDerivativePaths, processAttachmentDerivatives, removeAttachmentDerivatives } from "./attachment-processing.js";
+import { attachmentDerivativePaths, isOfficeDocument, processAttachmentDerivatives, removeAttachmentDerivatives } from "./attachment-processing.js";
 import { decryptGoogleSecret, encryptGoogleSecret, exchangeGoogleCode, googleAuthorizationUrl, googleConfig, googleDriveFetch, GoogleAccessError, googleExport, refreshGoogleToken, revokeGoogleToken, supportedGoogleFile } from "./google-drive.js";
 
 const logFile = resolve(process.env.LOG_FILE || "logs/gis-api.log");
@@ -166,6 +166,7 @@ async function derivativesMissing(item: DerivativeItem) {
   if (item.contentType.startsWith("image/")) return !await present(paths.thumbnail) || !await present(paths.imagePreview);
   if (item.contentType.startsWith("video/")) return !await present(paths.thumbnail) || !await present(paths.videoPreview);
   if (item.contentType.toLowerCase() === "application/pdf") return !await present(paths.thumbnail);
+  if (isOfficeDocument(item.contentType)) return !await present(paths.thumbnail) || !await present(paths.documentPreview);
   return false;
 }
 async function processStoredAttachment(item: DerivativeItem) {
@@ -1388,7 +1389,7 @@ app.get("/api/projects/:id/attachments/:attachmentId/thumbnail", async (request,
   if (!await attachmentAccess(params.data.id, actor, false)) return reply.code(403).send({ error: "Недостатньо прав." });
   const [item] = await db.select().from(attachments).where(and(eq(attachments.id, params.data.attachmentId), eq(attachments.projectId, params.data.id), isNull(attachments.deletedAt)));
   if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
-  if (!item.contentType.startsWith("image/") && !item.contentType.startsWith("video/") && item.contentType.toLowerCase() !== "application/pdf") return reply.code(404).send({ error: "Попередній перегляд недоступний." });
+  if (!item.contentType.startsWith("image/") && !item.contentType.startsWith("video/") && item.contentType.toLowerCase() !== "application/pdf" && !isOfficeDocument(item.contentType)) return reply.code(404).send({ error: "Попередній перегляд недоступний." });
   return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).thumbnail, "image/webp", `"thumbnail-${item.id}"`);
 });
 app.get("/api/projects/:id/attachments/:attachmentId/preview", async (request, reply) => {
@@ -1401,6 +1402,7 @@ app.get("/api/projects/:id/attachments/:attachmentId/preview", async (request, r
   if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
   if (item.contentType.startsWith("image/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).imagePreview, "image/webp", `"image-preview-${item.id}"`);
   if (item.contentType.startsWith("video/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).videoPreview, "video/mp4", `"video-preview-${item.id}"`);
+  if (isOfficeDocument(item.contentType)) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).documentPreview, "application/pdf", `"document-preview-${item.id}"`);
   return reply.code(404).send({ error: "Оптимізована версія недоступна." });
 });
 app.get("/api/projects/:id/attachments-download", async (request, reply) => {
@@ -1755,7 +1757,7 @@ app.get("/api/projects/:id/confidential/attachments/:attachmentId/thumbnail", as
   const permission = await db.transaction((tx) => confidentialProjectAccess(tx, params.data.id, actor.id));
   if (!permission.canView) return reply.code(403).send({ error: "Недостатньо прав." });
   const [item] = await db.select().from(confidentialAttachments).where(and(eq(confidentialAttachments.id, params.data.attachmentId), eq(confidentialAttachments.projectId, params.data.id), isNull(confidentialAttachments.deletedAt)));
-  if (!item || (!item.contentType.startsWith("image/") && !item.contentType.startsWith("video/") && item.contentType.toLowerCase() !== "application/pdf")) return reply.code(404).send({ error: "Попередній перегляд недоступний." });
+  if (!item || (!item.contentType.startsWith("image/") && !item.contentType.startsWith("video/") && item.contentType.toLowerCase() !== "application/pdf" && !isOfficeDocument(item.contentType))) return reply.code(404).send({ error: "Попередній перегляд недоступний." });
   return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).thumbnail, "image/webp", `"confidential-thumbnail-${item.id}"`);
 });
 
@@ -1770,6 +1772,7 @@ app.get("/api/projects/:id/confidential/attachments/:attachmentId/preview", asyn
   if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
   if (item.contentType.startsWith("image/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).imagePreview, "image/webp", `"confidential-image-preview-${item.id}"`);
   if (item.contentType.startsWith("video/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).videoPreview, "video/mp4", `"confidential-video-preview-${item.id}"`);
+  if (isOfficeDocument(item.contentType)) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).documentPreview, "application/pdf", `"confidential-document-preview-${item.id}"`);
   return reply.code(404).send({ error: "Оптимізована версія недоступна." });
 });
 

@@ -1,10 +1,12 @@
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, extname, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 
 export type ProcessableAttachment = { id: string; contentType: string; sourcePath: string };
+
+export const isOfficeDocument = (type: string) => /^(application\/(msword|vnd\.ms-excel|vnd\.openxmlformats-officedocument\.(wordprocessingml|spreadsheetml)\.|vnd\.ms-word\.document\.macroenabled|vnd\.ms-excel\.sheet\.macroenabled))/.test(type.toLowerCase());
 
 const exists = async (path: string) => stat(path).then(() => true, () => false);
 const command = (name: string, args: string[]) => new Promise<void>((resolveCommand, reject) => {
@@ -20,6 +22,7 @@ export function attachmentDerivativePaths(root: string, id: string) {
     thumbnail: resolve(root, ".thumbnails", `${id}.webp`),
     imagePreview: resolve(root, ".previews", `${id}.webp`),
     videoPreview: resolve(root, ".videos", `${id}.mp4`),
+    documentPreview: resolve(root, ".documents", `${id}.pdf`),
   };
 }
 
@@ -49,6 +52,23 @@ async function processPdf(root: string, item: ProcessableAttachment) {
     await command("pdftoppm", ["-f", "1", "-singlefile", "-scale-to", "960", "-png", item.sourcePath, prefix]);
     await atomicSharp(png, thumbnail, 480, 360, 72);
   } finally { await rm(png, { force: true }); }
+}
+
+async function processOffice(root: string, item: ProcessableAttachment) {
+  const paths = attachmentDerivativePaths(root, item.id);
+  if (!await exists(paths.documentPreview)) {
+    await mkdir(dirname(paths.documentPreview), { recursive: true, mode: 0o700 });
+    const workDir = resolve(dirname(paths.documentPreview), `${item.id}.${randomUUID()}`);
+    await mkdir(workDir, { mode: 0o700 });
+    try {
+      const extension = item.contentType.includes("spreadsheetml") ? ".xlsx" : item.contentType.includes("ms-excel") ? ".xls" : item.contentType.includes("wordprocessingml") ? ".docx" : ".doc";
+      const source = resolve(workDir, `source${extension}`);
+      await copyFile(item.sourcePath, source);
+      await command("soffice", [`-env:UserInstallation=file://${workDir}/profile`, "--headless", "--convert-to", "pdf", "--outdir", workDir, source]);
+      await rename(resolve(workDir, `${basename(source, extname(source))}.pdf`), paths.documentPreview);
+    } finally { await rm(workDir, { recursive: true, force: true }); }
+  }
+  await processPdf(root, { ...item, sourcePath: paths.documentPreview });
 }
 
 async function videoCodecs(path: string) {
@@ -96,6 +116,7 @@ export async function processAttachmentDerivatives(root: string, item: Processab
   if (type.startsWith("image/")) await processImage(root, item);
   else if (type.startsWith("video/")) await processVideo(root, item);
   else if (type === "application/pdf") await processPdf(root, item);
+  else if (isOfficeDocument(type)) await processOffice(root, item);
 }
 
 export async function removeAttachmentDerivatives(root: string, id: string) {

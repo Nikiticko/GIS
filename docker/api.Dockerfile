@@ -6,7 +6,7 @@ RUN npm ci --omit=dev
 FROM node:22-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production HOST=0.0.0.0 ATTACHMENTS_DIR=/app/data/attachments
-RUN apk add --no-cache ffmpeg poppler-utils
+RUN apk add --no-cache ffmpeg poppler-utils libreoffice
 COPY package.json ./package.json
 COPY --from=production-deps /app/node_modules ./node_modules
 COPY dist-api ./dist-api
