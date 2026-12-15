@@ -821,6 +821,8 @@ const projectFields = z.object({
 }).strict();
 const validProject = (value: { address?: string | null; desiredStart?: string | null; desiredEnd?: string | null }) => Boolean(value.address) && ((!value.desiredStart && !value.desiredEnd) || Boolean(value.desiredStart && value.desiredEnd && value.desiredStart <= value.desiredEnd));
 const projectInput = projectFields.refine((value) => validProject(value) && Boolean(value.desiredStart && value.desiredEnd && value.volume));
+const isInjectWorkType = (name: string) => name.trim().toUpperCase() === "INJECT";
+const nonInjectWorkType = sql`upper(trim(${workTypes.name})) <> 'INJECT'`;
 const statusSql = sql<string>`case when ${projects.plannedStart} is null then 'NEW' when ${projects.plannedStart} > current_date then 'PLANNED' when ${projects.plannedEnd} >= current_date then 'IN_PROGRESS' else 'COMPLETED' end`;
 
 app.post("/api/projects", async (request, reply) => {
@@ -836,10 +838,15 @@ app.post("/api/projects", async (request, reply) => {
     const [manager] = await tx.select().from(users).where(eq(users.id, managerId)).for("share");
     const [workType] = await tx.select().from(workTypes).where(eq(workTypes.id, input.data.workTypeId)).for("share");
     if (!manager?.active || manager.role !== "MANAGER" || !workType?.active) return reply.code(400).send({ error: "Оберіть активного менеджера та тип робіт." });
-    const [project] = await tx.insert(projects).values({ ...input.data, managerId, creatorId: actor.id }).returning();
+    const inject = isInjectWorkType(workType.name);
+    const [project] = await tx.insert(projects).values({
+      ...input.data, managerId, creatorId: actor.id,
+      ...(inject ? { plannedStart: input.data.desiredStart, plannedEnd: input.data.desiredEnd, desiredStart: null, desiredEnd: null } : {}),
+    }).returning();
     await tx.insert(audit).values({ actorId: actor.id, entityType: "project", entityId: project.id, action: "CREATE" });
-    await notifyProject(tx, actor, project, "created");
-    return reply.code(201).send({ ...project, status: "NEW" });
+    if (!inject) await notifyProject(tx, actor, project, "created");
+    const [{ status }] = await tx.select({ status: statusSql }).from(projects).where(eq(projects.id, project.id));
+    return reply.code(201).send({ ...project, status });
   });
 });
 
@@ -853,6 +860,7 @@ app.get("/api/projects", async (request, reply) => {
   const conditions = [];
   conditions.push(scope === "archive" ? sql`${projects.archivedAt} is not null` : isNull(projects.archivedAt));
   if (actor.role === "MANAGER" && scope !== "schedule") conditions.push(eq(projects.managerId, actor.id));
+  if (actor.role === "PRODUCTION_HEAD" || actor.role === "PRODUCTION_EMPLOYEE") conditions.push(nonInjectWorkType);
   if (scope === "schedule") conditions.push(sql`(${projects.plannedStart} is not null or ${projects.desiredStart} is not null)`);
   if (actor.role === "PRODUCTION_EMPLOYEE") conditions.push(scope === "schedule"
     ? isNotNull(projects.confirmedAt)
@@ -879,11 +887,13 @@ app.post("/api/projects/:id/archive", async (request, reply) => {
     if (sessionStatus !== "ok") return reply.code(sessionStatus === "changed" ? 409 : 401).send({ error: sessionStatus === "changed" ? "Права змінилися. Оновіть дані та повторіть дію." : "Сесію завершено." });
     const [project] = await tx.select().from(projects).where(eq(projects.id, params.data.id)).for("update");
     if (!project || project.archivedAt) return reply.code(404).send({ error: "Об’єкт не знайдено." });
+    const [projectWorkType] = await tx.select({ name: workTypes.name }).from(workTypes).where(eq(workTypes.id, project.workTypeId));
+    if (actor.role === "PRODUCTION_HEAD" && projectWorkType && isInjectWorkType(projectWorkType.name)) return reply.code(403).send({ error: "Недостатньо прав." });
     if (actor.role !== "ADMIN" && actor.role !== "PRODUCTION_HEAD" && !(actor.role === "MANAGER" && project.managerId === actor.id)) return reply.code(403).send({ error: "Недостатньо прав." });
     const archivedAt = new Date();
     const [archived] = await tx.update(projects).set({ archivedAt, updatedAt: sql`greatest(clock_timestamp(), ${projects.updatedAt} + interval '1 millisecond')` }).where(eq(projects.id, project.id)).returning();
     await tx.insert(audit).values({ actorId: actor.id, entityType: "project", entityId: project.id, action: "ARCHIVE", field: "archivedAt", newValue: archivedAt.toISOString() });
-    await notifyProject(tx, actor, archived, "archived");
+    if (!projectWorkType || !isInjectWorkType(projectWorkType.name)) await notifyProject(tx, actor, archived, "archived");
     return { ok: true };
   });
 });
@@ -951,6 +961,8 @@ app.post("/api/projects/:id/confirm", async (request, reply) => {
     if (await sessionStillValid(tx, request.cookies[sessionCookie], actor) !== "ok") throw new SessionExpired();
     const [project] = await tx.select().from(projects).where(eq(projects.id, params.data.id)).for("update");
     if (!project || project.archivedAt) return reply.code(404).send({ error: "Об’єкт не знайдено." });
+    const [projectWorkType] = await tx.select({ name: workTypes.name }).from(workTypes).where(eq(workTypes.id, project.workTypeId));
+    if (projectWorkType && isInjectWorkType(projectWorkType.name)) return reply.code(400).send({ error: "Об’єкти INJECT не потребують підтвердження." });
     if (actor.role === "MANAGER" && project.managerId !== actor.id) return reply.code(403).send({ error: "Недостатньо прав." });
     if (project.confirmedAt) return { ok: true, confirmedAt: project.confirmedAt };
     const confirmedAt = new Date();
@@ -974,6 +986,8 @@ app.delete("/api/projects/:id/planning", async (request, reply) => {
     if (await sessionStillValid(tx, request.cookies[sessionCookie], actor) !== "ok") throw new SessionExpired();
     const [project] = await tx.select().from(projects).where(eq(projects.id, params.data.id)).for("update");
     if (!project || project.archivedAt) return reply.code(404).send({ error: "Об’єкт не знайдено." });
+    const [projectWorkType] = await tx.select({ name: workTypes.name }).from(workTypes).where(eq(workTypes.id, project.workTypeId));
+    if (projectWorkType && isInjectWorkType(projectWorkType.name)) return reply.code(400).send({ error: "Об’єкти INJECT не потребують виробничого планування." });
     if (!project.plannedStart) return { ok: true };
     const oldAssignments = await tx.select().from(assignments).where(eq(assignments.projectId, project.id));
     const described = await describeChanges(tx, [{ field: "plannedStart", before: project.plannedStart, after: null }, { field: "plannedEnd", before: project.plannedEnd, after: null }, { field: "employees", before: oldAssignments.map((item) => item.userId).sort().join(","), after: null }]);
@@ -1000,7 +1014,7 @@ app.get("/api/projects/:id/availability", async (request, reply) => {
   const params = uuidParam.safeParse(request.params);
   const query = z.object({ start: dateValue, end: dateValue }).strict().refine((value) => value.start <= value.end).safeParse(request.query);
   if (!params.success || !query.success) return reply.code(400).send({ error: "Некоректні дати." });
-  const [project] = await db.select({ id: projects.id }).from(projects).where(and(eq(projects.id, params.data.id), isNull(projects.archivedAt)));
+  const [project] = await db.select({ id: projects.id, workTypeName: workTypes.name }).from(projects).innerJoin(workTypes, eq(projects.workTypeId, workTypes.id)).where(and(eq(projects.id, params.data.id), isNull(projects.archivedAt), nonInjectWorkType));
   if (!project) return reply.code(404).send({ error: "Об’єкт не знайдено." });
   const overlap = and(sql`${projects.id} <> ${project.id}`, isNull(projects.archivedAt), sql`${projects.plannedStart} <= ${query.data.end}`, sql`${projects.plannedEnd} >= ${query.data.start}`);
   const [employeesBusy, vehiclesBusy] = await Promise.all([
@@ -1023,6 +1037,8 @@ app.put("/api/projects/:id/planning", async (request, reply) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('gis_project_planning'))`);
     const [project] = await tx.select().from(projects).where(eq(projects.id, params.data.id)).for("update");
     if (!project || project.archivedAt) return reply.code(404).send({ error: "Об’єкт не знайдено." });
+    const [projectWorkType] = await tx.select({ name: workTypes.name }).from(workTypes).where(eq(workTypes.id, project.workTypeId));
+    if (projectWorkType && isInjectWorkType(projectWorkType.name)) return reply.code(400).send({ error: "Об’єкти INJECT не потребують виробничого планування." });
     if (plan.expectedUpdatedAt && new Date(plan.expectedUpdatedAt).getTime() !== project.updatedAt.getTime()) return reply.code(409).send({ error: "Об’єкт змінився. Оновіть дані перед збереженням." });
     const oldAssignments = await tx.select().from(assignments).where(eq(assignments.projectId, project.id));
     const oldVehicles = await tx.select().from(projectVehicles).where(eq(projectVehicles.projectId, project.id));
@@ -1079,6 +1095,7 @@ app.get("/api/projects/:id", async (request, reply) => {
   if (!params.success) return reply.code(400).send({ error: "Некоректний ідентифікатор." });
   const [row] = await db.select({ project: projects, workTypeName: workTypes.name, status: statusSql }).from(projects).innerJoin(workTypes, eq(projects.workTypeId, workTypes.id)).where(eq(projects.id, params.data.id));
   if (!row) return reply.code(404).send({ error: "Об’єкт не знайдено." });
+  if ((actor.role === "PRODUCTION_HEAD" || actor.role === "PRODUCTION_EMPLOYEE") && isInjectWorkType(row.workTypeName)) return reply.code(403).send({ error: "Недостатньо прав." });
   if (actor.role === "MANAGER" && row.project.managerId !== actor.id && ((!row.project.plannedStart && !row.project.desiredStart) || row.project.archivedAt)) return reply.code(403).send({ error: "Недостатньо прав." });
   const team = await db.select({ id: users.id, name: users.name, phone: users.phone, responsible: assignments.responsible }).from(assignments).innerJoin(users, eq(assignments.userId, users.id)).where(eq(assignments.projectId, row.project.id));
   if (actor.role === "PRODUCTION_EMPLOYEE" && (row.project.archivedAt || !team.some((person) => person.id === actor.id))) return reply.code(403).send({ error: "Недостатньо прав." });
@@ -1100,30 +1117,51 @@ app.patch("/api/projects/:id", async (request, reply) => {
   return db.transaction(async (tx) => {
     const sessionStatus = await sessionStillValid(tx, request.cookies[sessionCookie], actor);
     if (sessionStatus !== "ok") return reply.code(sessionStatus === "changed" ? 409 : 401).send({ error: sessionStatus === "changed" ? "Права змінилися. Оновіть дані та повторіть дію." : "Сесію завершено." });
-    const [old] = await tx.select().from(projects).where(eq(projects.id, params.data.id)).for("update");
+    const [oldRow] = await tx.select({ project: projects, workTypeName: workTypes.name }).from(projects).innerJoin(workTypes, eq(projects.workTypeId, workTypes.id)).where(eq(projects.id, params.data.id)).for("update");
+    const old = oldRow?.project;
     if (!old || old.archivedAt) return reply.code(404).send({ error: "Об’єкт не знайдено." });
     if (actor.role !== "ADMIN" && actor.role !== "PRODUCTION_HEAD" && !(actor.role === "MANAGER" && actor.id === old.managerId)) return reply.code(403).send({ error: "Недостатньо прав." });
     if (expectedUpdatedAt && new Date(expectedUpdatedAt).getTime() !== old.updatedAt.getTime()) return reply.code(409).send({ error: "Об’єкт змінився. Оновіть дані перед збереженням." });
     if (changes.managerId && changes.managerId !== old.managerId && actor.role !== "ADMIN") return reply.code(403).send({ error: "Змінити менеджера може лише адміністратор." });
-    if (actor.role === "MANAGER" && old.plannedStart && ((changes.workTypeId && changes.workTypeId !== old.workTypeId) || (changes.desiredStart !== undefined && changes.desiredStart !== old.desiredStart) || (changes.desiredEnd !== undefined && changes.desiredEnd !== old.desiredEnd))) return reply.code(403).send({ error: "Ці дані змінює керівник виробництва." });
-    const next = { ...old, ...changes };
+    let nextWorkTypeName = oldRow.workTypeName;
+    if (changes.workTypeId && changes.workTypeId !== old.workTypeId) {
+      const [workType] = await tx.select().from(workTypes).where(eq(workTypes.id, changes.workTypeId)).for("share");
+      if (!workType?.active) return reply.code(400).send({ error: "Оберіть активний тип робіт." });
+      nextWorkTypeName = workType.name;
+    }
+    const wasInject = isInjectWorkType(oldRow.workTypeName), willBeInject = isInjectWorkType(nextWorkTypeName);
+    if (actor.role === "PRODUCTION_HEAD" && wasInject) return reply.code(403).send({ error: "Недостатньо прав." });
+    if (actor.role === "MANAGER" && old.plannedStart && !wasInject && !willBeInject && ((changes.workTypeId && changes.workTypeId !== old.workTypeId) || (changes.desiredStart !== undefined && changes.desiredStart !== old.desiredStart) || (changes.desiredEnd !== undefined && changes.desiredEnd !== old.desiredEnd))) return reply.code(403).send({ error: "Ці дані змінює керівник виробництва." });
+    const requestedStart = changes.desiredStart !== undefined ? changes.desiredStart : (wasInject ? old.plannedStart : old.desiredStart);
+    const requestedEnd = changes.desiredEnd !== undefined ? changes.desiredEnd : (wasInject ? old.plannedEnd : old.desiredEnd);
+    const normalizedChanges = {
+      ...changes,
+      ...(willBeInject
+        ? { desiredStart: null, desiredEnd: null, plannedStart: requestedStart, plannedEnd: requestedEnd }
+        : wasInject
+          ? { desiredStart: requestedStart, desiredEnd: requestedEnd, plannedStart: null, plannedEnd: null }
+          : {}),
+    };
+    const next = { ...old, ...normalizedChanges };
     if (changes.volume !== undefined && !changes.volume) return reply.code(400).send({ error: "Обсяг робіт обов’язковий." });
     if (!validProject(next)) return reply.code(400).send({ error: "Вкажіть локацію та коректну пару бажаних дат." });
-    if ((changes.desiredStart !== undefined || changes.desiredEnd !== undefined) && (!next.desiredStart || !next.desiredEnd)) return reply.code(400).send({ error: "Бажані дати початку та завершення обов’язкові." });
+    if (!requestedStart || !requestedEnd || requestedEnd < requestedStart) return reply.code(400).send({ error: willBeInject ? "Планові дати початку та завершення обов’язкові." : "Бажані дати початку та завершення обов’язкові." });
     if (next.managerId !== old.managerId) {
       const [manager] = await tx.select().from(users).where(eq(users.id, next.managerId)).for("share");
       if (!manager?.active || manager.role !== "MANAGER") return reply.code(400).send({ error: "Оберіть активного менеджера." });
     }
-    if (next.workTypeId !== old.workTypeId) {
-      const [workType] = await tx.select().from(workTypes).where(eq(workTypes.id, next.workTypeId)).for("share");
-      if (!workType?.active) return reply.code(400).send({ error: "Оберіть активний тип робіт." });
+    const oldAssignments = !wasInject && willBeInject ? await tx.select().from(assignments).where(eq(assignments.projectId, old.id)) : [];
+    if (!wasInject && willBeInject) {
+      if (old.confirmedAt && oldAssignments.length) await notifyAssignments(tx, actor, old, oldAssignments, "EMPLOYEE_REMOVED");
+      await tx.delete(assignments).where(eq(assignments.projectId, old.id));
+      await tx.delete(projectVehicles).where(eq(projectVehicles.projectId, old.id));
     }
-    const [updated] = await tx.update(projects).set({ ...changes, updatedAt: sql`greatest(clock_timestamp(), ${projects.updatedAt} + interval '1 millisecond')` }).where(eq(projects.id, old.id)).returning();
-    const changed = (["name", "managerId", "workTypeId", "address", "locationUrl", "volume", "information", "desiredStart", "desiredEnd"] as const).filter((field) => old[field] !== updated[field]).map((field) => ({ field, before: old[field], after: updated[field] }));
+    const [updated] = await tx.update(projects).set({ ...normalizedChanges, updatedAt: sql`greatest(clock_timestamp(), ${projects.updatedAt} + interval '1 millisecond')` }).where(eq(projects.id, old.id)).returning();
+    const changed = (["name", "managerId", "workTypeId", "address", "locationUrl", "volume", "information", "desiredStart", "desiredEnd", "plannedStart", "plannedEnd"] as const).filter((field) => old[field] !== updated[field]).map((field) => ({ field, before: old[field], after: updated[field] }));
     for (const change of changed) await tx.insert(audit).values({ actorId: actor.id, entityType: "project", entityId: old.id, action: "UPDATE", field: change.field, oldValue: change.before, newValue: change.after });
     if (changed.length) {
       const described = await describeChanges(tx, changed);
-      await notifyProject(tx, actor, updated, "changed", described);
+      if (!willBeInject) await notifyProject(tx, actor, updated, "changed", described);
       const workerFields = new Set(["address", "locationUrl", "workTypeId", "volume", "information"]);
       const workerChanges = described.filter((_, index) => workerFields.has(changed[index].field));
       if (updated.confirmedAt && updated.plannedStart && workerChanges.length) {
@@ -1145,9 +1183,12 @@ app.get("/api/notifications", async (request, reply) => {
   const actor = await currentUser(request.cookies[sessionCookie]);
   if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
   const canOpen = actor.role === "PRODUCTION_EMPLOYEE" ? sql<boolean>`${projects.id} is not null and ${projects.archivedAt} is null and exists (select 1 from ${assignments} where ${assignments.projectId} = ${projects.id} and ${assignments.userId} = ${actor.id})` : actor.role === "MANAGER" ? sql<boolean>`${projects.id} is not null and (${projects.managerId} = ${actor.id} or (${projects.archivedAt} is null and (${projects.plannedStart} is not null or ${projects.desiredStart} is not null)))` : sql<boolean>`${projects.id} is not null`;
+  const visibleToProduction = actor.role === "PRODUCTION_HEAD" || actor.role === "PRODUCTION_EMPLOYEE"
+    ? sql`${notifications.projectId} is null or exists (select 1 from ${projects} inner join ${workTypes} on ${projects.workTypeId} = ${workTypes.id} where ${projects.id} = ${notifications.projectId} and ${nonInjectWorkType})`
+    : undefined;
   return db.select({ notification: notifications, projectName: projects.name, canOpen }).from(notifications)
     .leftJoin(projects, eq(notifications.projectId, projects.id))
-    .where(eq(notifications.userId, actor.id)).orderBy(sql`${notifications.createdAt} desc`)
+    .where(and(eq(notifications.userId, actor.id), visibleToProduction)).orderBy(sql`${notifications.createdAt} desc`)
     .then((rows) => rows.map(({ notification, projectName, canOpen }) => ({ ...notification, projectName, canOpen })));
 });
 app.post("/api/notifications/read-all", async (request, reply) => {
@@ -1184,8 +1225,10 @@ const attachmentParams = z.object({ id: z.string().uuid(), attachmentId: z.strin
 class AttachmentAccessChanged extends Error {}
 class AttachmentLimitExceeded extends Error { statusCode = 413; }
 async function attachmentAccess(projectId: string, actor: NonNullable<Awaited<ReturnType<typeof currentUser>>>, edit: boolean) {
-  const [project] = await db.select().from(projects).where(eq(projects.id, projectId));
-  if (!project) return false;
+  const [row] = await db.select({ project: projects, workTypeName: workTypes.name }).from(projects).innerJoin(workTypes, eq(projects.workTypeId, workTypes.id)).where(eq(projects.id, projectId));
+  if (!row) return false;
+  const project = row.project;
+  if ((actor.role === "PRODUCTION_HEAD" || actor.role === "PRODUCTION_EMPLOYEE") && isInjectWorkType(row.workTypeName)) return false;
   if (edit) return !project.archivedAt && (actor.role === "ADMIN" || actor.role === "PRODUCTION_HEAD" || (actor.role === "MANAGER" && project.managerId === actor.id));
   if (actor.role === "ADMIN" || actor.role === "PRODUCTION_HEAD") return true;
   if (actor.role === "MANAGER") return project.managerId === actor.id || Boolean((project.plannedStart || project.desiredStart) && !project.archivedAt);
@@ -1197,15 +1240,17 @@ async function attachmentAccess(projectId: string, actor: NonNullable<Awaited<Re
 }
 
 async function confidentialProjectAccess(tx: Transaction, projectId: string, actorId: string) {
-  const [[project], [actor], [assignment]] = await Promise.all([
+  const [[project], [actor], [assignment], [workType]] = await Promise.all([
     tx.select().from(projects).where(eq(projects.id, projectId)).limit(1),
     tx.select({ id: users.id, role: users.role, active: users.active, confidentialAccess: users.confidentialAccess }).from(users).where(eq(users.id, actorId)).limit(1),
     tx.select({ id: assignments.id }).from(assignments).where(and(eq(assignments.projectId, projectId), eq(assignments.userId, actorId))).limit(1),
+    tx.select({ name: workTypes.name }).from(workTypes).innerJoin(projects, eq(projects.workTypeId, workTypes.id)).where(eq(projects.id, projectId)).limit(1),
   ]);
   if (!project || !actor?.active) return { project, canView: false, canEdit: false };
-  const canViewProject = actor.role === "ADMIN" || actor.role === "PRODUCTION_HEAD"
+  const injectBlocked = (actor.role === "PRODUCTION_HEAD" || actor.role === "PRODUCTION_EMPLOYEE") && Boolean(workType && isInjectWorkType(workType.name));
+  const canViewProject = !injectBlocked && (actor.role === "ADMIN" || actor.role === "PRODUCTION_HEAD"
     || (actor.role === "MANAGER" && (project.managerId === actor.id || (!project.archivedAt && Boolean(project.plannedStart || project.desiredStart))))
-    || (actor.role === "PRODUCTION_EMPLOYEE" && !project.archivedAt && Boolean(assignment));
+    || (actor.role === "PRODUCTION_EMPLOYEE" && !project.archivedAt && Boolean(assignment)));
   return { project, ...confidentialAccess(actor, project, canViewProject) };
 }
 
