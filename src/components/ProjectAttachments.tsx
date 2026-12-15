@@ -11,6 +11,7 @@ import { GoogleDrivePicker } from "@/components/GoogleDrivePicker";
 
 type PreviewItem = { id: string; name: string; contentType: string; url: string; thumbnailUrl: string; saved: boolean };
 const isOfficeDocument = (type: string) => /^(application\/(msword|vnd\.ms-excel|vnd\.openxmlformats-officedocument\.(wordprocessingml|spreadsheetml)\.|vnd\.ms-word\.document\.macroenabled|vnd\.ms-excel\.sheet\.macroenabled))/.test(type.toLowerCase());
+const isSpreadsheet = (type: string) => /^(application\/(vnd\.ms-excel|vnd\.openxmlformats-officedocument\.spreadsheetml\.))/.test(type.toLowerCase());
 
 function fileIcon(contentType: string) {
   if (contentType.startsWith("image/")) return FileImage;
@@ -153,6 +154,7 @@ function AttachmentContent({ item }: { item: PreviewItem }) {
   if (item.contentType.startsWith("video/")) return <OptimizedVideo url={item.url} saved={item.saved} />;
   if (item.contentType.startsWith("audio/")) return <audio src={item.url} controls autoPlay />;
   if (item.contentType === "application/pdf") return <PdfViewer url={item.url} />;
+  if (isSpreadsheet(item.contentType) && item.saved) return <iframe title={item.name} src={`${item.url}/preview`} sandbox="" />;
   if (isOfficeDocument(item.contentType) && item.saved) return <PdfViewer url={`${item.url}/preview`} />;
   if (item.contentType.startsWith("text/")) return <TextViewer url={item.url} />;
   return <div className="document-preview-message"><FileText /><strong>{item.name}</strong><span>Попередній перегляд цього формату недоступний. Файл можна завантажити кнопкою вище.</span></div>;

@@ -23,6 +23,7 @@ export function attachmentDerivativePaths(root: string, id: string) {
     imagePreview: resolve(root, ".previews", `${id}.webp`),
     videoPreview: resolve(root, ".videos", `${id}.mp4`),
     documentPreview: resolve(root, ".documents", `${id}.pdf`),
+    spreadsheetPreview: resolve(root, ".documents", `${id}.html`),
   };
 }
 
@@ -49,13 +50,23 @@ async function processPdf(root: string, item: ProcessableAttachment) {
   const prefix = resolve(dirname(thumbnail), `${item.id}.${randomUUID()}`);
   const png = `${prefix}.png`;
   try {
-    await command("pdftoppm", ["-f", "1", "-singlefile", "-scale-to", "960", "-png", item.sourcePath, prefix]);
+    try {
+      await command("pdftoppm", ["-f", "1", "-singlefile", "-scale-to", "960", "-png", item.sourcePath, prefix]);
+    } catch {
+      const fallbackDir = resolve(dirname(thumbnail), `${item.id}.${randomUUID()}`);
+      await mkdir(fallbackDir, { mode: 0o700 });
+      try {
+        await command("soffice", [`-env:UserInstallation=file://${fallbackDir}/profile`, "--headless", "--convert-to", "png", "--outdir", fallbackDir, item.sourcePath]);
+        await rename(resolve(fallbackDir, `${basename(item.sourcePath, extname(item.sourcePath))}.png`), png);
+      } finally { await rm(fallbackDir, { recursive: true, force: true }); }
+    }
     await atomicSharp(png, thumbnail, 480, 360, 72);
   } finally { await rm(png, { force: true }); }
 }
 
 async function processOffice(root: string, item: ProcessableAttachment) {
   const paths = attachmentDerivativePaths(root, item.id);
+  const spreadsheet = isSpreadsheet(item.contentType);
   if (!await exists(paths.documentPreview)) {
     await mkdir(dirname(paths.documentPreview), { recursive: true, mode: 0o700 });
     const workDir = resolve(dirname(paths.documentPreview), `${item.id}.${randomUUID()}`);
@@ -68,8 +79,20 @@ async function processOffice(root: string, item: ProcessableAttachment) {
       await rename(resolve(workDir, `${basename(source, extname(source))}.pdf`), paths.documentPreview);
     } finally { await rm(workDir, { recursive: true, force: true }); }
   }
+  if (spreadsheet && !await exists(paths.spreadsheetPreview)) {
+    const workDir = resolve(dirname(paths.spreadsheetPreview), `${item.id}.${randomUUID()}`);
+    await mkdir(workDir, { mode: 0o700 });
+    try {
+      const source = resolve(workDir, item.contentType.includes("openxmlformats") ? "source.xlsx" : "source.xls");
+      await copyFile(item.sourcePath, source);
+      await command("soffice", [`-env:UserInstallation=file://${workDir}/profile`, "--headless", "--convert-to", "html", "--outdir", workDir, source]);
+      await rename(resolve(workDir, "source.html"), paths.spreadsheetPreview);
+    } finally { await rm(workDir, { recursive: true, force: true }); }
+  }
   await processPdf(root, { ...item, sourcePath: paths.documentPreview });
 }
+
+export const isSpreadsheet = (type: string) => /^(application\/(vnd\.ms-excel|vnd\.openxmlformats-officedocument\.spreadsheetml\.))/.test(type.toLowerCase());
 
 async function videoCodecs(path: string) {
   return new Promise<{ video?: string; audio?: string }>((resolveCodecs, reject) => {

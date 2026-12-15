@@ -16,7 +16,7 @@ import { ZipArchive } from "archiver";
 import { assignments, attachments, audit, browserAuthTokens, confidentialAttachments, googleDriveAccounts, googleDriveImports, googleOAuthStates, notificationBatches, notifications, projectConfidential, projects, projectVehicles, sessions, storageDeletionJobs, telegramAttachmentDeliveries, telegramDeliveries, telegramLinks, telegramLinkTokens, users, vehicles, workTypes, type NotificationPayload } from "./schema.js";
 import { telegramDeliveryIsTerminal, telegramMessage } from "./telegram.js";
 import { confidentialAccess } from "./confidential-access.js";
-import { attachmentDerivativePaths, isOfficeDocument, processAttachmentDerivatives, removeAttachmentDerivatives } from "./attachment-processing.js";
+import { attachmentDerivativePaths, isOfficeDocument, isSpreadsheet, processAttachmentDerivatives, removeAttachmentDerivatives } from "./attachment-processing.js";
 import { decryptGoogleSecret, encryptGoogleSecret, exchangeGoogleCode, googleAuthorizationUrl, googleConfig, googleDriveFetch, GoogleAccessError, googleExport, refreshGoogleToken, revokeGoogleToken, supportedGoogleFile } from "./google-drive.js";
 
 const logFile = resolve(process.env.LOG_FILE || "logs/gis-api.log");
@@ -166,7 +166,7 @@ async function derivativesMissing(item: DerivativeItem) {
   if (item.contentType.startsWith("image/")) return !await present(paths.thumbnail) || !await present(paths.imagePreview);
   if (item.contentType.startsWith("video/")) return !await present(paths.thumbnail) || !await present(paths.videoPreview);
   if (item.contentType.toLowerCase() === "application/pdf") return !await present(paths.thumbnail);
-  if (isOfficeDocument(item.contentType)) return !await present(paths.thumbnail) || !await present(paths.documentPreview);
+  if (isOfficeDocument(item.contentType)) return !await present(paths.thumbnail) || !await present(paths.documentPreview) || (isSpreadsheet(item.contentType) && !await present(paths.spreadsheetPreview));
   return false;
 }
 async function processStoredAttachment(item: DerivativeItem) {
@@ -1402,7 +1402,11 @@ app.get("/api/projects/:id/attachments/:attachmentId/preview", async (request, r
   if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
   if (item.contentType.startsWith("image/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).imagePreview, "image/webp", `"image-preview-${item.id}"`);
   if (item.contentType.startsWith("video/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).videoPreview, "video/mp4", `"video-preview-${item.id}"`);
-  if (isOfficeDocument(item.contentType)) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).documentPreview, "application/pdf", `"document-preview-${item.id}"`);
+  if (isOfficeDocument(item.contentType)) {
+    const spreadsheet = isSpreadsheet(item.contentType);
+    if (spreadsheet) reply.header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'");
+    return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id)[spreadsheet ? "spreadsheetPreview" : "documentPreview"], spreadsheet ? "text/html; charset=utf-8" : "application/pdf", `"document-preview-${item.id}"`);
+  }
   return reply.code(404).send({ error: "Оптимізована версія недоступна." });
 });
 app.get("/api/projects/:id/attachments-download", async (request, reply) => {
@@ -1772,7 +1776,11 @@ app.get("/api/projects/:id/confidential/attachments/:attachmentId/preview", asyn
   if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
   if (item.contentType.startsWith("image/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).imagePreview, "image/webp", `"confidential-image-preview-${item.id}"`);
   if (item.contentType.startsWith("video/")) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).videoPreview, "video/mp4", `"confidential-video-preview-${item.id}"`);
-  if (isOfficeDocument(item.contentType)) return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).documentPreview, "application/pdf", `"confidential-document-preview-${item.id}"`);
+  if (isOfficeDocument(item.contentType)) {
+    const spreadsheet = isSpreadsheet(item.contentType);
+    if (spreadsheet) reply.header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'");
+    return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id)[spreadsheet ? "spreadsheetPreview" : "documentPreview"], spreadsheet ? "text/html; charset=utf-8" : "application/pdf", `"confidential-document-preview-${item.id}"`);
+  }
   return reply.code(404).send({ error: "Оптимізована версія недоступна." });
 });
 
