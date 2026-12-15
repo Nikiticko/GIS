@@ -1006,17 +1006,27 @@ body {
 .employee-schedule-row:last-child { border-bottom: 0; }
 .employee-schedule-person { position: sticky; left: 0; z-index: 2; display: flex; flex-direction: column; gap: 5px; padding: 14px; border-right: 1px solid var(--line); background: #fff; overflow-wrap: anywhere; }
 .employee-schedule-person > span { color: #687b8e; font-size: 12px; }
+.employee-schedule-person-button { border: 0; text-align: left; cursor: pointer; }
+.employee-schedule-person-button:hover { background: #f1f7fc; }
 .employee-schedule-header { background: #f7f9fb; }
 .employee-schedule-header .employee-schedule-person { background: #f7f9fb; justify-content: center; font-size: 13px; }
 .employee-schedule-date { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 10px; border-right: 1px solid var(--line); font-size: 13px; }
 .employee-schedule-date span { color: #687b8e; }
 .employee-schedule-date.is-weekend { color: #875300; }
 .employee-schedule-day { border-right: 1px solid var(--line); }
+.employee-schedule-day { border-top: 0; border-bottom: 0; border-left: 0; background: transparent; cursor: crosshair; }
+.employee-schedule-day:hover, .employee-schedule-day.is-selected { background: #d9ebfa; }
 .employee-schedule-day.is-today, .employee-schedule-date.is-today { background: #f1f7fc; }
+.employee-schedule-day.is-selected, .employee-schedule-day.is-selected.is-today { background: #b8daf3; }
 .employee-schedule-free { z-index: 1; align-self: center; padding: 14px; color: #687b8e; font-size: 13px; pointer-events: none; }
 .employee-schedule-event { z-index: 1; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 5px; min-width: 0; margin: 6px; padding: 10px; border: 0; border-radius: 7px; background: #d7eaff; color: #164d80; text-align: left; font-size: 12px; overflow-wrap: anywhere; cursor: pointer; }
 .employee-schedule-event.status-in-progress { color: #145c3e; background: #d3f2df; }
 .employee-schedule-event.status-completed { color: #4c5c69; background: #e3e9ed; }
+.employee-schedule-absence { color: #764b19; background: #fff0d8; }
+.employee-schedule-absence:hover { background: #ffe3b9; }
+.absence-form-actions { display: flex; align-items: center; gap: 8px; }
+.absence-form-actions > :last-child { margin-left: auto; }
+.form-input { width: 100%; min-height: 36px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
 .employee-schedule-event:focus-visible { outline: 2px solid #1a4c73; outline-offset: 1px; }
 .production-detail-grid .project-team-contact { display: block; color: inherit; font-size: inherit; }
 .project-information { white-space: pre-wrap; }

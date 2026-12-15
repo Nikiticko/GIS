@@ -3,6 +3,7 @@ export type Status = "NEW" | "PLANNED" | "IN_PROGRESS" | "COMPLETED";
 export interface CurrentUser { id: string; name: string; role: Role; telegramLinked: boolean; confidentialAccess: boolean }
 export interface User extends CurrentUser { phone: string | null; active: boolean; foreman: boolean; keyCode: string; updatedAt: string; telegramUsername: string | null; telegramDeliveryError: boolean }
 export interface Employee { id: string; name: string; phone: string | null; active: boolean; foreman: boolean }
+export interface EmployeeAbsence { id: string; employeeId: string; reason: string; start: string; end: string; createdAt: string }
 export interface WorkType { id: string; name: string; active: boolean }
 export interface Vehicle { id: string; name: string; registration: string; active: boolean }
 export interface Project {
@@ -27,9 +28,9 @@ export interface ConfidentialInformation { cost: string | null; comment: string 
 export interface Notification { id: string; type: string; projectId: string | null; projectName: string | null; canOpen: boolean; createdAt: string; readAt: string | null; payload: { projectName: string; manager?: string; address?: string | null; locationUrl?: string | null; start?: string | null; end?: string | null; workType?: string; volume?: string | null; information?: string | null; responsible?: string | null; team?: string[]; vehicles?: string[]; changes?: { field: string; before: string | null; after: string | null }[] } | null }
 export interface AuditEntry { id: string; actorId: string; entityType: string; entityId: string; action: string; field: string | null; oldValue: string | null; newValue: string | null; createdAt: string }
 export interface Conflict { resourceId: string; resourceName: string; projectId: string; projectName: string; overlapStart: string; overlapEnd: string }
-export interface Conflicts { employees: Conflict[]; vehicles: Conflict[] }
+export interface Conflicts { employees: Conflict[]; vehicles: Conflict[]; absences: Conflict[] }
 export interface Plan { start: string; end: string; employeeIds: string[]; responsibleId: string; vehicleIds: string[]; confirmConflicts: boolean; expectedUpdatedAt: string; information?: string | null }
-export interface Availability { employees: BusyResource[]; vehicles: BusyResource[] }
+export interface Availability { employees: BusyResource[]; vehicles: BusyResource[]; absences: { id: string; resourceId: string; reason: string; start: string; end: string }[] }
 interface BusyResource { resourceId: string; projectId: string; projectName: string; start: string; end: string }
 export type ProjectValues = Pick<Project, "name" | "workTypeId" | "address" | "locationUrl" | "volume" | "information" | "desiredStart" | "desiredEnd"> & { managerId?: string };
 
@@ -99,6 +100,10 @@ export const api = {
   googleCancelImport: (id: string) => request<{ ok: boolean }>(`/google/imports/${id}/cancel`, { method: "POST" }),
   googleRetryImport: (id: string) => request<{ ok: boolean }>(`/google/imports/${id}/retry`, { method: "POST" }),
   employees: () => request<Employee[]>("/employees"),
+  employeeAbsences: () => request<EmployeeAbsence[]>("/employee-absences"),
+  createEmployeeAbsence: (value: Pick<EmployeeAbsence, "employeeId" | "reason" | "start" | "end">) => request<EmployeeAbsence>("/employee-absences", json("POST", value)),
+  updateEmployeeAbsence: (id: string, value: Pick<EmployeeAbsence, "employeeId" | "reason" | "start" | "end">) => request<EmployeeAbsence>(`/employee-absences/${id}`, json("PUT", value)),
+  deleteEmployeeAbsence: (id: string) => request<{ ok: boolean }>(`/employee-absences/${id}`, { method: "DELETE" }),
   workTypes: () => request<WorkType[]>("/work-types"),
   createWorkType: (name: string) => request<WorkType>("/work-types", json("POST", { name })),
   updateWorkType: (id: string, values: Partial<Pick<WorkType, "name" | "active">> & { expected?: Pick<WorkType, "name" | "active"> }) => request<WorkType>(`/work-types/${id}`, json("PATCH", values)),

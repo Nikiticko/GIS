@@ -55,6 +55,10 @@ export const assignments = pgTable("production_assignments", {
   id: id(), projectId: uuid("project_id").notNull().references(() => projects.id), userId: uuid("user_id").notNull().references(() => users.id), responsible: boolean("responsible").notNull().default(false),
   notifiedAt: timestamp("notified_at", { withTimezone: true }),
 }, (t) => [uniqueIndex("assignment_project_user_idx").on(t.projectId, t.userId), uniqueIndex("assignment_responsible_idx").on(t.projectId).where(sql`${t.responsible}`), index("assignment_user_idx").on(t.userId)]);
+export const employeeAbsences = pgTable("employee_absences", {
+  id: id(), employeeId: uuid("employee_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  reason: text("reason").notNull(), start: date("start_date").notNull(), end: date("end_date").notNull(), createdAt: createdAt(),
+}, (t) => [check("employee_absences_dates_check", sql`${t.end} >= ${t.start}`), index("employee_absences_employee_dates_idx").on(t.employeeId, t.start, t.end)]);
 export const projectVehicles = pgTable("production_project_vehicles", {
   projectId: uuid("project_id").notNull().references(() => projects.id), vehicleId: uuid("vehicle_id").notNull().references(() => vehicles.id),
 }, (t) => [uniqueIndex("project_vehicle_idx").on(t.projectId, t.vehicleId), index("project_vehicle_vehicle_idx").on(t.vehicleId)]);

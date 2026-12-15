@@ -113,6 +113,13 @@
       "when": 1797249600000,
       "tag": "0015_google_drive",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797336000000,
+      "tag": "0016_employee_absences",
+      "breakpoints": true
     }
   ]
 }
