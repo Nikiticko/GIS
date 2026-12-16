@@ -78,7 +78,8 @@ async function processOffice(root: string, item: ProcessableAttachment) {
     const workDir = resolve(dirname(paths.documentPreview), `${item.id}.${randomUUID()}`);
     await mkdir(workDir, { mode: 0o700 });
     try {
-      const extension = item.contentType.includes("presentationml") ? ".pptx" : item.contentType.includes("spreadsheetml") ? ".xlsx" : item.contentType.includes("ms-excel") ? ".xls" : item.contentType.includes("wordprocessingml") ? ".docx" : ".doc";
+      const type = item.contentType.toLowerCase();
+      const extension = type.includes("presentationml") ? ".pptx" : type.includes("spreadsheetml") ? ".xlsx" : type.includes("ms-excel.sheet.macroenabled") ? ".xlsm" : type.includes("ms-excel") ? ".xls" : type.includes("wordprocessingml") ? ".docx" : type.includes("ms-word.document.macroenabled") ? ".docm" : ".doc";
       const source = resolve(workDir, `source${extension}`);
       await copyFile(item.sourcePath, source);
       await command("soffice", [`-env:UserInstallation=file://${workDir}/profile`, "--headless", "--convert-to", "pdf", "--outdir", workDir, source]);
