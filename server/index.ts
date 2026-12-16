@@ -13,7 +13,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { z } from "zod";
 import { ZipArchive } from "archiver";
-import { assignments, attachments, audit, browserAuthTokens, confidentialAttachments, employeeAbsences, googleDriveAccounts, googleDriveImports, googleOAuthStates, notificationBatches, notifications, projectConfidential, projects, projectVehicles, sessions, storageDeletionJobs, telegramAttachmentDeliveries, telegramDeliveries, telegramLinks, telegramLinkTokens, users, vehicles, workTypes, type NotificationPayload } from "./schema.js";
+import { assignments, attachments, audit, browserAuthTokens, confidentialAttachments, employeeAbsences, googleDriveAccounts, googleDriveImports, googleOAuthStates, notificationBatches, notifications, projectConfidential, projects, projectVehicles, sessions, storageDeletionJobs, telegramAttachmentDeliveries, telegramDeliveries, telegramLinks, telegramLinkTokens, users, vehicleAbsences, vehicles, workTypes, type NotificationPayload } from "./schema.js";
 import { telegramDeliveryIsTerminal, telegramMessage } from "./telegram.js";
 import { confidentialAccess } from "./confidential-access.js";
 import { attachmentDerivativePaths, isOfficeDocument, isSpreadsheet, isVideoAttachment, processAttachmentDerivatives, removeAttachmentDerivatives } from "./attachment-processing.js";
@@ -1004,6 +1004,7 @@ app.delete("/api/projects/:id/planning", async (request, reply) => {
 });
 
 const absenceInput = z.object({ employeeId: z.string().uuid(), reason: z.string().trim().min(1).max(255), start: dateValue, end: dateValue }).strict().refine((value) => value.start <= value.end);
+const vehicleAbsenceInput = z.object({ vehicleId: z.string().uuid(), reason: z.string().trim().min(1).max(255), start: dateValue, end: dateValue }).strict().refine((value) => value.start <= value.end);
 const canManageAbsences = (role: string) => role === "ADMIN" || role === "PRODUCTION_HEAD";
 
 app.get("/api/employee-absences", async (request, reply) => {
@@ -1047,6 +1048,47 @@ app.delete("/api/employee-absences/:id", async (request, reply) => {
   return deleted ? { ok: true } : reply.code(404).send({ error: "Запис не знайдено." });
 });
 
+app.get("/api/vehicle-absences", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  if (!canManageAbsences(actor.role) && actor.role !== "MANAGER") return reply.code(403).send({ error: "Недостатньо прав." });
+  return db.select().from(vehicleAbsences).orderBy(vehicleAbsences.start);
+});
+
+app.post("/api/vehicle-absences", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  if (!canManageAbsences(actor.role)) return reply.code(403).send({ error: "Недостатньо прав." });
+  const input = vehicleAbsenceInput.safeParse(request.body);
+  if (!input.success) return reply.code(400).send({ error: "Вкажіть автомобіль, причину та коректні дати." });
+  const [vehicle] = await db.select({ id: vehicles.id }).from(vehicles).where(eq(vehicles.id, input.data.vehicleId));
+  if (!vehicle) return reply.code(404).send({ error: "Автомобіль не знайдено." });
+  const [created] = await db.insert(vehicleAbsences).values(input.data).returning();
+  return reply.code(201).send(created);
+});
+
+app.put("/api/vehicle-absences/:id", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  if (!canManageAbsences(actor.role)) return reply.code(403).send({ error: "Недостатньо прав." });
+  const params = uuidParam.safeParse(request.params), input = vehicleAbsenceInput.safeParse(request.body);
+  if (!params.success || !input.success) return reply.code(400).send({ error: "Некоректні дані зайнятості." });
+  const [vehicle] = await db.select({ id: vehicles.id }).from(vehicles).where(eq(vehicles.id, input.data.vehicleId));
+  if (!vehicle) return reply.code(404).send({ error: "Автомобіль не знайдено." });
+  const [updated] = await db.update(vehicleAbsences).set(input.data).where(eq(vehicleAbsences.id, params.data.id)).returning();
+  return updated ?? reply.code(404).send({ error: "Запис не знайдено." });
+});
+
+app.delete("/api/vehicle-absences/:id", async (request, reply) => {
+  const actor = await currentUser(request.cookies[sessionCookie]);
+  if (!actor) return reply.code(401).send({ error: "Потрібно увійти." });
+  if (!canManageAbsences(actor.role)) return reply.code(403).send({ error: "Недостатньо прав." });
+  const params = uuidParam.safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ error: "Некоректний запис." });
+  const [deleted] = await db.delete(vehicleAbsences).where(eq(vehicleAbsences.id, params.data.id)).returning({ id: vehicleAbsences.id });
+  return deleted ? { ok: true } : reply.code(404).send({ error: "Запис не знайдено." });
+});
+
 const planningInput = z.object({
   start: dateValue, end: dateValue, employeeIds: z.array(z.string().uuid()).min(1), responsibleId: z.string().uuid(),
   vehicleIds: z.array(z.string().uuid()), confirmConflicts: z.boolean().default(false), expectedUpdatedAt: z.iso.datetime({ offset: true }).optional(), information: z.string().trim().max(10000).nullable().optional(),
@@ -1062,12 +1104,13 @@ app.get("/api/projects/:id/availability", async (request, reply) => {
   const [project] = await db.select({ id: projects.id, workTypeName: workTypes.name }).from(projects).innerJoin(workTypes, eq(projects.workTypeId, workTypes.id)).where(and(eq(projects.id, params.data.id), isNull(projects.archivedAt), nonInjectWorkType));
   if (!project) return reply.code(404).send({ error: "Об’єкт не знайдено." });
   const overlap = and(sql`${projects.id} <> ${project.id}`, isNull(projects.archivedAt), sql`${projects.plannedStart} <= ${query.data.end}`, sql`${projects.plannedEnd} >= ${query.data.start}`);
-  const [employeesBusy, vehiclesBusy, absencesBusy] = await Promise.all([
+  const [employeesBusy, vehiclesBusy, absencesBusy, vehicleAbsencesBusy] = await Promise.all([
     db.select({ resourceId: assignments.userId, projectId: projects.id, projectName: projects.name, start: projects.plannedStart, end: projects.plannedEnd }).from(assignments).innerJoin(projects, eq(assignments.projectId, projects.id)).where(overlap),
     db.select({ resourceId: projectVehicles.vehicleId, projectId: projects.id, projectName: projects.name, start: projects.plannedStart, end: projects.plannedEnd }).from(projectVehicles).innerJoin(projects, eq(projectVehicles.projectId, projects.id)).where(overlap),
     db.select({ resourceId: employeeAbsences.employeeId, id: employeeAbsences.id, reason: employeeAbsences.reason, start: employeeAbsences.start, end: employeeAbsences.end }).from(employeeAbsences).where(and(sql`${employeeAbsences.start} <= ${query.data.end}`, sql`${employeeAbsences.end} >= ${query.data.start}`)),
+    db.select({ resourceId: vehicleAbsences.vehicleId, id: vehicleAbsences.id, reason: vehicleAbsences.reason, start: vehicleAbsences.start, end: vehicleAbsences.end }).from(vehicleAbsences).where(and(sql`${vehicleAbsences.start} <= ${query.data.end}`, sql`${vehicleAbsences.end} >= ${query.data.start}`)),
   ]);
-  return { employees: employeesBusy, vehicles: vehiclesBusy, absences: absencesBusy };
+  return { employees: employeesBusy, vehicles: vehiclesBusy, absences: absencesBusy, vehicleAbsences: vehicleAbsencesBusy };
 });
 
 app.put("/api/projects/:id/planning", async (request, reply) => {
@@ -1096,9 +1139,10 @@ app.put("/api/projects/:id/planning", async (request, reply) => {
     const employeeConflicts = await tx.select({ resourceId: users.id, resourceName: users.name, projectId: projects.id, projectName: projects.name, start: projects.plannedStart, end: projects.plannedEnd }).from(assignments).innerJoin(projects, eq(assignments.projectId, projects.id)).innerJoin(users, eq(assignments.userId, users.id)).where(and(overlap, inArray(assignments.userId, plan.employeeIds)));
     const absenceConflicts = await tx.select({ resourceId: users.id, resourceName: users.name, id: employeeAbsences.id, reason: employeeAbsences.reason, start: employeeAbsences.start, end: employeeAbsences.end }).from(employeeAbsences).innerJoin(users, eq(employeeAbsences.employeeId, users.id)).where(and(inArray(employeeAbsences.employeeId, plan.employeeIds), sql`${employeeAbsences.start} <= ${plan.end}`, sql`${employeeAbsences.end} >= ${plan.start}`));
     const vehicleConflicts = plan.vehicleIds.length ? await tx.select({ resourceId: vehicles.id, resourceName: vehicles.name, projectId: projects.id, projectName: projects.name, start: projects.plannedStart, end: projects.plannedEnd }).from(projectVehicles).innerJoin(projects, eq(projectVehicles.projectId, projects.id)).innerJoin(vehicles, eq(projectVehicles.vehicleId, vehicles.id)).where(and(overlap, inArray(projectVehicles.vehicleId, plan.vehicleIds))) : [];
+    const vehicleAbsenceConflicts = plan.vehicleIds.length ? await tx.select({ resourceId: vehicles.id, resourceName: vehicles.name, id: vehicleAbsences.id, reason: vehicleAbsences.reason, start: vehicleAbsences.start, end: vehicleAbsences.end }).from(vehicleAbsences).innerJoin(vehicles, eq(vehicleAbsences.vehicleId, vehicles.id)).where(and(inArray(vehicleAbsences.vehicleId, plan.vehicleIds), sql`${vehicleAbsences.start} <= ${plan.end}`, sql`${vehicleAbsences.end} >= ${plan.start}`)) : [];
     const intersect = <T extends { start: string | null; end: string | null }>(item: T) => ({ ...item, overlapStart: item.start && item.start > plan.start ? item.start : plan.start, overlapEnd: item.end && item.end < plan.end ? item.end : plan.end });
-    const conflicts = { employees: employeeConflicts.map(intersect), vehicles: vehicleConflicts.map(intersect), absences: absenceConflicts.map((item) => ({ ...intersect(item), projectId: item.id, projectName: item.reason })) };
-    if (!plan.confirmConflicts && (employeeConflicts.length || vehicleConflicts.length || absenceConflicts.length)) return reply.code(409).send({ error: "Виявлено перетин призначень.", conflicts });
+    const conflicts = { employees: employeeConflicts.map(intersect), vehicles: vehicleConflicts.map(intersect), absences: absenceConflicts.map((item) => ({ ...intersect(item), projectId: item.id, projectName: item.reason })), vehicleAbsences: vehicleAbsenceConflicts.map((item) => ({ ...intersect(item), projectId: item.id, projectName: item.reason })) };
+    if (!plan.confirmConflicts && (employeeConflicts.length || vehicleConflicts.length || absenceConflicts.length || vehicleAbsenceConflicts.length)) return reply.code(409).send({ error: "Виявлено перетин призначень.", conflicts });
     const [plannedProject] = await tx.update(projects).set({ plannedStart: plan.start, plannedEnd: plan.end, ...(plan.information !== undefined ? { information: plan.information } : {}), updatedAt: sql`greatest(clock_timestamp(), ${projects.updatedAt} + interval '1 millisecond')` }).where(eq(projects.id, project.id)).returning();
     const nextIds = new Set(plan.employeeIds);
     const removedAssignments = oldAssignments.filter((item) => !nextIds.has(item.userId));

@@ -120,6 +120,13 @@
       "when": 1797336000000,
       "tag": "0016_employee_absences",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797422400000,
+      "tag": "0017_vehicle_absences",
+      "breakpoints": true
     }
   ]
 }

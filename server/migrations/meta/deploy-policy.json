@@ -1,5 +1,6 @@
 {
   "0014_browser_auth_tokens": "additive",
   "0015_google_drive": "additive",
-  "0016_employee_absences": "additive"
+  "0016_employee_absences": "additive",
+  "0017_vehicle_absences": "additive"
 }

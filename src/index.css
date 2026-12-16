@@ -1014,7 +1014,7 @@ body {
 .employee-schedule-date span { color: #687b8e; }
 .employee-schedule-date.is-weekend { color: #875300; }
 .employee-schedule-day { border-right: 1px solid var(--line); }
-.employee-schedule-day { border-top: 0; border-bottom: 0; border-left: 0; background: transparent; cursor: crosshair; }
+.employee-schedule-day { border-top: 0; border-bottom: 0; border-left: 0; background: transparent; cursor: pointer; }
 .employee-schedule-day:hover, .employee-schedule-day.is-selected { background: #d9ebfa; }
 .employee-schedule-day.is-today, .employee-schedule-date.is-today { background: #f1f7fc; }
 .employee-schedule-day.is-selected, .employee-schedule-day.is-selected.is-today { background: #b8daf3; }
