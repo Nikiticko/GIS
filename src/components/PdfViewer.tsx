@@ -24,7 +24,7 @@ export function PdfViewer({ url }: { url: string }) {
         documentRef.current = pdf;
         setPages(pdf.numPages);
       } catch {
-        if (active && attempt < 5 && url.endsWith("/preview")) timer = setTimeout(() => void load(attempt + 1), 2_000);
+        if (active && attempt < 5 && url.split("?")[0].endsWith("/preview")) timer = setTimeout(() => void load(attempt + 1), 2_000);
         else if (active) setError("Не вдалося відкрити PDF.");
       }
     };

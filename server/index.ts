@@ -166,7 +166,7 @@ async function derivativesMissing(item: DerivativeItem) {
   if (item.contentType.startsWith("image/")) return !await present(paths.thumbnail) || !await present(paths.imagePreview);
   if (isVideoAttachment(item.contentType, item.name)) return !await present(paths.thumbnail) || !await present(paths.videoPreview);
   if (item.contentType.toLowerCase() === "application/pdf") return !await present(paths.thumbnail);
-  if (isOfficeDocument(item.contentType)) return !await present(paths.thumbnail) || !await present(paths.documentPreview) || (isSpreadsheet(item.contentType) && !await present(paths.spreadsheetPreview));
+  if (isOfficeDocument(item.contentType)) return !await present(paths.officeThumbnail) || !await present(paths.documentPreview) || (isSpreadsheet(item.contentType) && !await present(paths.spreadsheetPreview));
   return false;
 }
 async function processStoredAttachment(item: DerivativeItem) {
@@ -1480,7 +1480,7 @@ app.get("/api/projects/:id/attachments/:attachmentId/thumbnail", async (request,
   const [item] = await db.select().from(attachments).where(and(eq(attachments.id, params.data.attachmentId), eq(attachments.projectId, params.data.id), isNull(attachments.deletedAt)));
   if (!item) return reply.code(404).send({ error: "Файл не знайдено." });
   if (!item.contentType.startsWith("image/") && !isVideoAttachment(item.contentType, item.name) && item.contentType.toLowerCase() !== "application/pdf" && !isOfficeDocument(item.contentType)) return reply.code(404).send({ error: "Попередній перегляд недоступний." });
-  return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).thumbnail, "image/webp", `"thumbnail-${item.id}"`);
+  return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id)[isOfficeDocument(item.contentType) ? "officeThumbnail" : "thumbnail"], "image/webp", `"thumbnail-${item.id}-${isOfficeDocument(item.contentType) ? "fonts-v2" : "original"}"`);
 });
 app.get("/api/projects/:id/attachments/:attachmentId/preview", async (request, reply) => {
   const actor = await currentUser(request.cookies[sessionCookie]);
@@ -1852,7 +1852,7 @@ app.get("/api/projects/:id/confidential/attachments/:attachmentId/thumbnail", as
   if (!permission.canView) return reply.code(403).send({ error: "Недостатньо прав." });
   const [item] = await db.select().from(confidentialAttachments).where(and(eq(confidentialAttachments.id, params.data.attachmentId), eq(confidentialAttachments.projectId, params.data.id), isNull(confidentialAttachments.deletedAt)));
   if (!item || (!item.contentType.startsWith("image/") && !isVideoAttachment(item.contentType, item.name) && item.contentType.toLowerCase() !== "application/pdf" && !isOfficeDocument(item.contentType))) return reply.code(404).send({ error: "Попередній перегляд недоступний." });
-  return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id).thumbnail, "image/webp", `"confidential-thumbnail-${item.id}"`);
+  return sendLocalMedia(request, reply, attachmentDerivativePaths(attachmentDir, item.id)[isOfficeDocument(item.contentType) ? "officeThumbnail" : "thumbnail"], "image/webp", `"confidential-thumbnail-${item.id}-${isOfficeDocument(item.contentType) ? "fonts-v2" : "original"}"`);
 });
 
 app.get("/api/projects/:id/confidential/attachments/:attachmentId/preview", async (request, reply) => {

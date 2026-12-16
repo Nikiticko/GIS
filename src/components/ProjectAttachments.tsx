@@ -58,7 +58,7 @@ export function ProjectAttachments({ attachments, projectId, canAdd, canDelete, 
   const [googleOpen, setGoogleOpen] = useState(false);
   const visibleAttachments = useMemo(() => pendingDeleteIds ? attachments.filter((attachment) => !pendingDeleteIds.includes(attachment.id)) : attachments, [attachments, pendingDeleteIds]);
   const previewItems = useMemo<PreviewItem[]>(() => [
-    ...visibleAttachments.map((attachment) => { const url = attachmentUrl(projectId, attachment.id); return { id: attachment.id, name: attachment.name, contentType: attachment.contentType, url, thumbnailUrl: `${url}/thumbnail`, saved: true }; }),
+    ...visibleAttachments.map((attachment) => { const url = attachmentUrl(projectId, attachment.id); return { id: attachment.id, name: attachment.name, contentType: attachment.contentType, url, thumbnailUrl: `${url}/thumbnail${isOfficeDocument(attachment.contentType) ? "?fonts=v2" : ""}`, saved: true }; }),
     ...(pendingFiles ?? []).map(({ id, file }) => { const url = URL.createObjectURL(file); return { id, name: file.name, contentType: file.type, url, thumbnailUrl: url, saved: false }; }),
   ], [visibleAttachments, pendingFiles, attachmentUrl, projectId]);
   useEffect(() => () => { for (const item of previewItems) if (!item.saved) URL.revokeObjectURL(item.url); }, [previewItems]);
@@ -143,7 +143,7 @@ function AttachmentTile({ attachment, url, editable, renameable, busy, onPreview
   };
   return <article className="attachment-item">
     <a className="attachment-preview" href={url} aria-label={`Відкрити ${attachment.name}`} title="Відкрити файл" onClick={(event) => { event.preventDefault(); onPreview(); }}>
-      <div className="attachment-media">{attachment.contentType.startsWith("image/") || isVideo(attachment.contentType, attachment.name) || attachment.contentType === "application/pdf" || isOfficeDocument(attachment.contentType) ? <ServerThumbnail url={`${url}/thumbnail`} fallback={<Icon />} /> : <Icon />}</div>
+      <div className="attachment-media">{attachment.contentType.startsWith("image/") || isVideo(attachment.contentType, attachment.name) || attachment.contentType === "application/pdf" || isOfficeDocument(attachment.contentType) ? <ServerThumbnail url={`${url}/thumbnail${isOfficeDocument(attachment.contentType) ? "?fonts=v2" : ""}`} fallback={<Icon />} /> : <Icon />}</div>
     </a>
     {!editing && (renameable ? <button className="attachment-name" type="button" disabled={busy} title="Перейменувати" onClick={() => setEditing(true)}>{name}</button> : <strong className="attachment-name" title={attachment.name}>{attachment.name}</strong>)}
     {!editing && <div className="attachment-actions" ref={menu}><Button type="button" variant="secondary" size="icon-xs" disabled={busy} aria-label={`Дії з файлом ${attachment.name}`} aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}><Ellipsis /></Button>{menuOpen && <div className="attachment-menu"><button type="button" onClick={() => { setMenuOpen(false); downloadFile(`${url}?download=1`, attachment.name); }}><Download />Завантажити</button>{renameable && <button type="button" onClick={() => { setMenuOpen(false); setEditing(true); }}><Pencil />Перейменувати</button>}{editable && <button type="button" className="delete" onClick={() => { setMenuOpen(false); if (window.confirm(`Видалити файл «${attachment.name}»?`)) void onDelete(attachment); }}><Trash2 />Видалити</button>}</div>}</div>}
@@ -156,8 +156,8 @@ function AttachmentContent({ item }: { item: PreviewItem }) {
   if (isVideo(item.contentType, item.name)) return <OptimizedVideo url={item.url} saved={item.saved} />;
   if (item.contentType.startsWith("audio/")) return <audio src={item.url} controls autoPlay />;
   if (item.contentType === "application/pdf") return <PdfViewer url={item.url} />;
-  if (isSpreadsheet(item.contentType) && item.saved) return <iframe title={item.name} src={`${item.url}/preview`} sandbox="" />;
-  if (isOfficeDocument(item.contentType) && item.saved) return <PdfViewer url={`${item.url}/preview`} />;
+  if (isSpreadsheet(item.contentType) && item.saved) return <iframe title={item.name} src={`${item.url}/preview?fonts=v2`} sandbox="" />;
+  if (isOfficeDocument(item.contentType) && item.saved) return <PdfViewer url={`${item.url}/preview?fonts=v2`} />;
   if (item.contentType.startsWith("text/")) return <TextViewer url={item.url} />;
   return <div className="document-preview-message"><FileText /><strong>{item.name}</strong><span>Попередній перегляд цього формату недоступний. Файл можна завантажити кнопкою вище.</span></div>;
 }
@@ -183,7 +183,7 @@ function ServerThumbnail({ url, fallback }: { url: string; fallback: ReactNode }
     const timer = window.setTimeout(() => { setAttempt((value) => value + 1); setFailed(false); }, 2_000);
     return () => window.clearTimeout(timer);
   }, [attempt, failed]);
-  return failed && attempt >= 5 ? fallback : <img src={`${url}?v=${attempt}`} alt="" loading="lazy" onError={() => setFailed(true)} />;
+  return failed && attempt >= 5 ? fallback : <img src={`${url}${url.includes("?") ? "&" : "?"}v=${attempt}`} alt="" loading="lazy" onError={() => setFailed(true)} />;
 }
 
 function ProgressiveImage({ url, thumbnailUrl, name }: { url: string; thumbnailUrl: string; name: string }) {

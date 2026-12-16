@@ -22,10 +22,13 @@ const command = (name: string, args: string[]) => new Promise<void>((resolveComm
 export function attachmentDerivativePaths(root: string, id: string) {
   return {
     thumbnail: resolve(root, ".thumbnails", `${id}.webp`),
+    officeThumbnail: resolve(root, ".thumbnails", `${id}.fonts-v2.webp`),
     imagePreview: resolve(root, ".previews", `${id}.webp`),
     videoPreview: resolve(root, ".videos", `${id}.mp4`),
-    documentPreview: resolve(root, ".documents", `${id}.pdf`),
-    spreadsheetPreview: resolve(root, ".documents", `${id}.html`),
+    documentPreview: resolve(root, ".documents", `${id}.fonts-v2.pdf`),
+    legacyDocumentPreview: resolve(root, ".documents", `${id}.pdf`),
+    spreadsheetPreview: resolve(root, ".documents", `${id}.fonts-v2.html`),
+    legacySpreadsheetPreview: resolve(root, ".documents", `${id}.html`),
   };
 }
 
@@ -45,8 +48,9 @@ async function processImage(root: string, item: ProcessableAttachment) {
   await atomicSharp(item.sourcePath, paths.imagePreview, 1920, undefined, 82);
 }
 
-async function processPdf(root: string, item: ProcessableAttachment) {
-  const { thumbnail } = attachmentDerivativePaths(root, item.id);
+async function processPdf(root: string, item: ProcessableAttachment, office = false) {
+  const paths = attachmentDerivativePaths(root, item.id);
+  const thumbnail = office ? paths.officeThumbnail : paths.thumbnail;
   if (await exists(thumbnail)) return;
   await mkdir(dirname(thumbnail), { recursive: true, mode: 0o700 });
   const prefix = resolve(dirname(thumbnail), `${item.id}.${randomUUID()}`);
@@ -91,7 +95,8 @@ async function processOffice(root: string, item: ProcessableAttachment) {
       await rename(resolve(workDir, "source.html"), paths.spreadsheetPreview);
     } finally { await rm(workDir, { recursive: true, force: true }); }
   }
-  await processPdf(root, { ...item, sourcePath: paths.documentPreview });
+  await processPdf(root, { ...item, sourcePath: paths.documentPreview }, true);
+  await Promise.all([rm(paths.legacyDocumentPreview, { force: true }), rm(paths.legacySpreadsheetPreview, { force: true }), rm(paths.thumbnail, { force: true })]);
 }
 
 export const isSpreadsheet = (type: string) => /^(application\/(vnd\.ms-excel|vnd\.openxmlformats-officedocument\.spreadsheetml\.))/.test(type.toLowerCase());
