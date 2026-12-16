@@ -27,9 +27,11 @@ function screenFromPath(path: string): Screen | null {
   return (Object.keys(paths) as Screen[]).find((key) => paths[key] === normalized) ?? null;
 }
 function overlayRouteFromPath(path: string) {
-  const match = path.match(/^\/objects\/([0-9a-f-]{36})(?:\/attachments\/([0-9a-f-]{36}))?\/?$/i);
+  const match = path.match(/^\/(?:objects\/)?([0-9a-f-]{36})(?:(?:\/attachments)?\/([0-9a-f-]{36}))?\/?$/i);
   return match ? { objectId: match[1], attachmentId: match[2] ?? null } : null;
 }
+function objectPath(id: string) { return `/${id}`; }
+function attachmentPath(objectId: string, attachmentId: string) { return `${objectPath(objectId)}/${attachmentId}`; }
 function objectIdFromPath(path: string) { return overlayRouteFromPath(path)?.objectId ?? null; }
 const statuses = { NEW: "Новий", PLANNED: "Запланований", IN_PROGRESS: "У роботі", COMPLETED: "Завершений" };
 const notificationLabels: Record<string, string> = { PROJECT_CREATED: "Створено новий об’єкт", PROJECT_ARCHIVED: "Об’єкт архівовано", PROJECT_CREATED_V2: "Створено новий об’єкт", PROJECT_PLANNED: "Об’єкт заплановано", PROJECT_CHANGED: "Об’єкт змінено", PROJECT_ARCHIVED_V2: "Об’єкт архівовано", EMPLOYEE_ASSIGNED: "Вас призначено на об’єкт", EMPLOYEE_REMOVED: "Призначення скасовано", PROJECT_ARCHIVED_EMPLOYEE: "Об’єкт скасовано та архівовано", PROJECT_ATTACHMENT_ADDED: "Додано нове вкладення" };
@@ -174,6 +176,8 @@ export default function App() {
       backInProgress.current = false;
       const route = overlayRouteFromPath(window.location.pathname);
       if (route) {
+        const canonicalPath = route.attachmentId ? attachmentPath(route.objectId, route.attachmentId) : objectPath(route.objectId);
+        if (window.location.pathname !== canonicalPath) window.history.replaceState(window.history.state, "", canonicalPath);
         if (openedProjectId.current === route.objectId) setActiveAttachmentId(route.attachmentId);
         else void openProject(route.objectId, false, route.attachmentId);
       } else { openedProjectId.current = null; setActiveAttachmentId(null); setScreen(screenFromPath(window.location.pathname)); setModal(null); setDetail(null); setPendingFiles([]); setPendingDriveFiles([]); setDeletedAttachmentIds([]); setRenamedAttachments({}); }
@@ -237,8 +241,11 @@ export default function App() {
       if (!directRoutePrepared.current && !window.history.state?.objectOverlay) {
         directRoutePrepared.current = true;
         window.history.replaceState(null, "", paths.schedule);
-        window.history.pushState({ objectOverlay: true }, "", `/objects/${directRoute.objectId}`);
-        if (directRoute.attachmentId) window.history.pushState({ attachmentOverlay: true }, "", `/objects/${directRoute.objectId}/attachments/${directRoute.attachmentId}`);
+        window.history.pushState({ objectOverlay: true }, "", objectPath(directRoute.objectId));
+        if (directRoute.attachmentId) window.history.pushState({ attachmentOverlay: true }, "", attachmentPath(directRoute.objectId, directRoute.attachmentId));
+      } else {
+        const canonicalPath = directRoute.attachmentId ? attachmentPath(directRoute.objectId, directRoute.attachmentId) : objectPath(directRoute.objectId);
+        if (window.location.pathname !== canonicalPath) window.history.replaceState(window.history.state, "", canonicalPath);
       }
       void openProject(directRoute.objectId, false, directRoute.attachmentId);
       return;
@@ -268,7 +275,7 @@ export default function App() {
   async function openProject(id: string, updateHistory = true, attachmentId: string | null = null) {
     await perform(async () => {
       const [project, files] = await Promise.all([api.project(id), api.attachments(id)]);
-      if (updateHistory) window.history.pushState({ objectOverlay: true }, "", `/objects/${id}`);
+      if (updateHistory) window.history.pushState({ objectOverlay: true }, "", objectPath(id));
       openedProjectId.current = id;
       setFormDirty(false); setConfidentialChanges(null); setPendingFiles([]); setPendingDriveFiles([]); driveRequestId.current = crypto.randomUUID(); setDeletedAttachmentIds([]); setRenamedAttachments({}); setDetail(project); setAttachments(files); setModal("detail");
       if (attachmentId && (files.some((file) => file.id === attachmentId) || project.confidential?.attachments.some((file) => file.id === attachmentId))) setActiveAttachmentId(attachmentId);
@@ -277,7 +284,7 @@ export default function App() {
         if (attachmentId) {
           setConnectionError("Вкладення видалено або воно недоступне.");
           if (window.history.state?.attachmentOverlay) window.history.back();
-          else window.history.replaceState({ objectOverlay: true }, "", `/objects/${id}`);
+          else window.history.replaceState({ objectOverlay: true }, "", objectPath(id));
         }
       }
     });
@@ -291,14 +298,14 @@ export default function App() {
   }
   function openAttachment(attachmentId: string) {
     if (!detail) return;
-    window.history.pushState({ attachmentOverlay: true }, "", `/objects/${detail.project.id}/attachments/${attachmentId}`);
+    window.history.pushState({ attachmentOverlay: true }, "", attachmentPath(detail.project.id, attachmentId));
     setActiveAttachmentId(attachmentId);
   }
   function closeAttachment() {
     if (!detail) return;
     if (window.history.state?.attachmentOverlay) window.history.back();
     else {
-      window.history.replaceState({ objectOverlay: true }, "", `/objects/${detail.project.id}`);
+      window.history.replaceState({ objectOverlay: true }, "", objectPath(detail.project.id));
       setActiveAttachmentId(null);
     }
   }
